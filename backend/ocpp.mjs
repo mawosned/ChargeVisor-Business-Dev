@@ -57,6 +57,9 @@ export async function ensureOcppSchema(pool){
       AND x.status IN ('Available','Preparing','Finishing','SuspendedEV','SuspendedEVSE','Reserved','Unavailable','Faulted')
       AND NOT EXISTS (SELECT 1 FROM cv_ocpp_transactions t
         WHERE t.identity=x.identity AND t.tenant_id=x.tenant_id AND t.connector_id=x.connector_id AND t.stopped_at IS NULL)`);
+  // Master power has no independent freshness timestamp; do not carry
+  // legacy last-connector values across a restart.
+  await pool.query('UPDATE cv_ocpp_live SET power_w=NULL WHERE power_w IS NOT NULL');
   await pool.query('UPDATE cv_ocpp_live SET connected=false WHERE connected=true');
 }
 function parseBasic(value){
@@ -74,7 +77,7 @@ export function createOcppBridge(pool,env=process.env){
       update.connected??true,update.status??null,update.action??null,
       update.vendor??null,update.model??null,update.firmware??null,
       update.energyWh??null,update.powerW??null,ctx.simulated];
-    await pool.query('INSERT INTO cv_ocpp_live(identity,tenant_id,station_id,connected,status,action,vendor,model,firmware,energy_wh,power_w,simulated,last_seen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now()) ON CONFLICT(identity) DO UPDATE SET connected=EXCLUDED.connected,status=COALESCE(EXCLUDED.status,cv_ocpp_live.status),action=EXCLUDED.action,vendor=COALESCE(EXCLUDED.vendor,cv_ocpp_live.vendor),model=COALESCE(EXCLUDED.model,cv_ocpp_live.model),firmware=COALESCE(EXCLUDED.firmware,cv_ocpp_live.firmware),energy_wh=COALESCE(EXCLUDED.energy_wh,cv_ocpp_live.energy_wh),power_w=COALESCE(EXCLUDED.power_w,cv_ocpp_live.power_w),simulated=EXCLUDED.simulated,last_seen=now()',v);
+    await pool.query('INSERT INTO cv_ocpp_live(identity,tenant_id,station_id,connected,status,action,vendor,model,firmware,energy_wh,power_w,simulated,last_seen) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now()) ON CONFLICT(identity) DO UPDATE SET connected=EXCLUDED.connected,status=COALESCE(EXCLUDED.status,cv_ocpp_live.status),action=EXCLUDED.action,vendor=COALESCE(EXCLUDED.vendor,cv_ocpp_live.vendor),model=COALESCE(EXCLUDED.model,cv_ocpp_live.model),firmware=COALESCE(EXCLUDED.firmware,cv_ocpp_live.firmware),energy_wh=COALESCE(EXCLUDED.energy_wh,cv_ocpp_live.energy_wh),power_w=CASE WHEN EXCLUDED.action IN (\'Connected\',\'Disconnected\',\'MeterValues\',\'StatusNotification\') THEN EXCLUDED.power_w ELSE cv_ocpp_live.power_w END,simulated=EXCLUDED.simulated,last_seen=now()',v);
   }
   async function connectorState(ctx,connectorId,update={}){
     const invalidates="EXCLUDED.status IS NOT NULL AND EXCLUDED.status<>'Charging' AND EXCLUDED.status IS DISTINCT FROM cv_ocpp_connector_live.status";
@@ -95,6 +98,14 @@ export function createOcppBridge(pool,env=process.env){
       'simulated=EXCLUDED.simulated,last_seen=now()',
       [ctx.identity,ctx.tenantId,ctx.stationId,connectorId,
         update.status??null,update.energyWh??null,update.powerAt?update.powerW??null:null,ctx.simulated,update.errorCode??null,update.errorInfo??null,update.powerAt??null]);
+  }
+  async function invalidateStoppedPower(ctx,connectorId){
+    if(!Number.isInteger(connectorId)||connectorId<1)return;
+    await pool.query(`UPDATE cv_ocpp_connector_live x SET power_w=NULL,power_updated_at=NULL
+      WHERE x.identity=$1 AND x.tenant_id=$2 AND x.connector_id=$3
+        AND NOT EXISTS (SELECT 1 FROM cv_ocpp_transactions t WHERE t.identity=x.identity
+          AND t.tenant_id=x.tenant_id AND t.connector_id=x.connector_id AND t.stopped_at IS NULL)`,
+      [ctx.identity,ctx.tenantId,connectorId]);
   }
   async function event(ctx,action,data){
     await pool.query('INSERT INTO cv_ocpp_events(identity,tenant_id,action,payload,simulated) VALUES($1,$2,$3,$4,$5)',
@@ -168,7 +179,8 @@ export function createOcppBridge(pool,env=process.env){
         if(!ctx.simulated&&!await physical.sample(ctx,p,energyWh)){
           fail('PropertyConstraintViolation','Unbekannte Transaktion für diesen Connector');return;
         }
-        await state(ctx,{action:c.action,energyWh,powerW});
+        // Only connector 0 may supply an explicit station-level reading.
+        await state(ctx,{action:c.action,energyWh,powerW:connectorId===0?livePowerW:null});
         if(connectorId>0)await connectorState(ctx,connectorId,{energyWh,powerW:livePowerW,powerAt});
         await event(ctx,c.action,{connectorId,energyWh,powerW});
         reply({});return;
@@ -211,7 +223,10 @@ export function createOcppBridge(pool,env=process.env){
         if(!ctx.simulated){
           const result=await physical.stop(ctx,p);
           if(result.error){fail('PropertyConstraintViolation',result.error);return;}
-          if(!result.replayed)await event(ctx,c.action,{transactionId:p.transactionId,meterStop:p.meterStop});
+          if(!result.replayed){
+            await invalidateStoppedPower(ctx,result.connectorId);
+            await event(ctx,c.action,{transactionId:p.transactionId,meterStop:p.meterStop});
+          }
           reply({});return;
         }
         const id=Number(p.transactionId),meterStop=Number(p.meterStop);
@@ -220,9 +235,10 @@ export function createOcppBridge(pool,env=process.env){
         }
         const closed=await pool.query(
           'UPDATE cv_ocpp_transactions SET meter_stop_wh=$1,stopped_at=now() '+
-          'WHERE id=$2 AND identity=$3 AND tenant_id=$4 AND stopped_at IS NULL RETURNING id',
+          'WHERE id=$2 AND identity=$3 AND tenant_id=$4 AND stopped_at IS NULL RETURNING id,connector_id',
           [meterStop,id,ctx.identity,ctx.tenantId]);
         if(closed.rowCount){
+          await invalidateStoppedPower(ctx,closed.rows[0]?.connector_id);
           await event(ctx,c.action,{transactionId:id,meterStop});
         }else{
           const previous=await pool.query(
