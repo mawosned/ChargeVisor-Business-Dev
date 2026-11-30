@@ -296,7 +296,33 @@ try{
   assert.ok(live.data.transactions.some(t=>t.point_id===connector&&t.remote_paused));
   assert.equal((await command('start','ClearChargingProfile')).id,tx);
   assert.equal((await command('stop','RemoteStopTransaction')).transactionId,tx);
+  // Real PostgreSQL + genuine authenticated OCPP connection: stale live
+  // readings must not survive Stop or leak from connector to master.
+  await call(resumed,'StatusNotification',{connectorId:1,status:'Charging',errorCode:'NoError'});
+  const powerAt=new Date().toISOString();
+  const sample=(connectorId,timestamp,value,transactionId)=>({connectorId,
+    ...(transactionId?{transactionId}:{}),meterValue:[{timestamp,sampledValue:[
+      {value:String(value),measurand:'Power.Active.Import',unit:'W'}
+    ]}]});
+  assert.equal((await call(resumed,'MeterValues',sample(1,powerAt,11040,tx)))[0],3);
+  const readPower=async n=>(await pool.query('SELECT power_w,power_updated_at FROM cv_ocpp_connector_live WHERE identity=$1 AND connector_id=$2',[credentials.identity,n])).rows[0];
+  assert.equal(Number((await readPower(1)).power_w),11040);
+  assert.ok((await readPower(1)).power_updated_at);
+  assert.equal((await pool.query('SELECT power_w FROM cv_ocpp_live WHERE identity=$1',[credentials.identity])).rows[0].power_w,null);
+  await call(resumed,'StatusNotification',{connectorId:2,status:'Preparing',errorCode:'NoError'});
+  assert.equal((await call(resumed,'MeterValues',sample(2,new Date().toISOString(),6000)))[0],3);
+  assert.equal(Number((await readPower(2)).power_w),6000);
   await call(resumed,'StopTransaction',{transactionId:tx,meterStop:3100,timestamp:new Date().toISOString(),reason:'Remote'});
+  assert.deepEqual(await readPower(1),{power_w:null,power_updated_at:null});
+  assert.equal(Number((await readPower(2)).power_w),6000);
+  await call(resumed,'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+  assert.equal((await call(resumed,'MeterValues',sample(1,powerAt,11040)))[0],3);
+  assert.deepEqual(await readPower(1),{power_w:null,power_updated_at:null});
+  assert.equal((await call(resumed,'MeterValues',sample(1,new Date(Date.now()-180000).toISOString(),11040)))[0],3);
+  assert.deepEqual(await readPower(1),{power_w:null,power_updated_at:null});
+  await call(resumed,'StatusNotification',{connectorId:2,status:'Available',errorCode:'NoError'});
+  assert.deepEqual(await readPower(2),{power_w:null,power_updated_at:null});
+  console.log('PASS live power invalidation, delayed samples, preparing measurement, connector isolation and master distinction');
   assert.equal((await command('reset','Reset')).type,'Soft');
   assert.equal((await call(resumed,'StartTransaction',{connectorId:1,idTag:remote.idTag,meterStart:3100,timestamp:remoteAt}))[2].transactionId,0);
   const statusUpdate={connectorId:2,status:'Faulted',errorCode:'ConnectorLockFailure',info:'Test lock fault'};
