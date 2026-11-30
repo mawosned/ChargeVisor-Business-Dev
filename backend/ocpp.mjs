@@ -46,6 +46,7 @@ export async function ensureOcppSchema(pool){
   await ensureFirmwareSchema(pool);
   await pool.query(`ALTER TABLE cv_ocpp_connector_live
     ADD COLUMN IF NOT EXISTS status_changed_at timestamptz,
+    ADD COLUMN IF NOT EXISTS status_reported_at timestamptz,
     ADD COLUMN IF NOT EXISTS error_code text,
     ADD COLUMN IF NOT EXISTS error_info text`);
   await pool.query(`CREATE INDEX IF NOT EXISTS cv_ocpp_power_history_idx
@@ -83,8 +84,8 @@ export function createOcppBridge(pool,env=process.env){
     const invalidates="EXCLUDED.status IS NOT NULL AND EXCLUDED.status<>'Charging' AND EXCLUDED.status IS DISTINCT FROM cv_ocpp_connector_live.status";
     const newerPower="EXCLUDED.power_updated_at IS NOT NULL AND (cv_ocpp_connector_live.power_updated_at IS NULL OR EXCLUDED.power_updated_at>=cv_ocpp_connector_live.power_updated_at) AND (cv_ocpp_connector_live.status_changed_at IS NULL OR EXCLUDED.power_updated_at>=date_trunc('milliseconds',cv_ocpp_connector_live.status_changed_at))";
     await pool.query(
-      'INSERT INTO cv_ocpp_connector_live(identity,tenant_id,station_id,connector_id,status,energy_wh,power_w,simulated,last_seen,power_updated_at,status_changed_at,error_code,error_info) '+
-      'VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),$11::timestamptz,CASE WHEN $5::text IS NOT NULL THEN now() END,$9,$10) '+
+      'INSERT INTO cv_ocpp_connector_live(identity,tenant_id,station_id,connector_id,status,energy_wh,power_w,simulated,last_seen,power_updated_at,status_changed_at,error_code,error_info,status_reported_at) '+
+      'VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),$11::timestamptz,CASE WHEN $5::text IS NOT NULL THEN now() END,$9,$10,CASE WHEN $5::text IS NOT NULL THEN now() END) '+
       'ON CONFLICT(identity,connector_id) DO UPDATE SET '+
       'status=COALESCE(EXCLUDED.status,cv_ocpp_connector_live.status),'+
       'energy_wh=COALESCE(EXCLUDED.energy_wh,cv_ocpp_connector_live.energy_wh),'+
@@ -93,6 +94,7 @@ export function createOcppBridge(pool,env=process.env){
       'status_changed_at=CASE WHEN EXCLUDED.status IS NOT NULL AND (EXCLUDED.status IS DISTINCT FROM cv_ocpp_connector_live.status '+
         'OR EXCLUDED.error_code IS DISTINCT FROM cv_ocpp_connector_live.error_code) THEN EXCLUDED.status_changed_at '+
         'ELSE COALESCE(cv_ocpp_connector_live.status_changed_at,EXCLUDED.status_changed_at) END,'+
+      'status_reported_at=COALESCE(EXCLUDED.status_reported_at,cv_ocpp_connector_live.status_reported_at),'+
       'error_code=CASE WHEN EXCLUDED.status IS NULL THEN cv_ocpp_connector_live.error_code ELSE EXCLUDED.error_code END,'+
       'error_info=CASE WHEN EXCLUDED.status IS NULL THEN cv_ocpp_connector_live.error_info ELSE EXCLUDED.error_info END,'+
       'simulated=EXCLUDED.simulated,last_seen=now()',
@@ -399,7 +401,7 @@ export function createOcppBridge(pool,env=process.env){
         if(busy.rowCount)return {code:409,error:'Vor dem Neustart alle Ladevorgänge beenden'};
         [action,payload]=['Reset',{type:'Soft'}];
       }else if(command==='start'&&!tx){
-        const {rows:[live]}=await pool.query('SELECT status FROM cv_ocpp_connector_live WHERE identity=$1 AND connector_id=$2',[ctx.identity,connector]);
+        const {rows:[live]}=await pool.query('SELECT x.status FROM cv_ocpp_connector_live x JOIN cv_ocpp_credentials c ON c.identity=x.identity AND c.tenant_id=x.tenant_id WHERE x.identity=$1 AND x.connector_id=$2 AND x.status_reported_at>=c.last_connected_at',[ctx.identity,connector]);
         // Some physical chargers remain in Finishing with the cable plugged in
         // after StopTransaction. Try RemoteStart only on explicit user action;
         // the wallbox remains authoritative and may reject this request.
@@ -466,7 +468,7 @@ export function createOcppBridge(pool,env=process.env){
         const ctx={ws,identity,tenantId:row.tenant_id,stationId:row.station_id,simulated};
         active.set(identity,ctx);
         let queue=pool.query('UPDATE cv_ocpp_credentials SET last_connected_at=now() WHERE identity=$1 AND tenant_id=$2',
-          [identity,ctx.tenantId]).then(()=>state(ctx,{action:'Connected'}))
+          [identity,ctx.tenantId]).then(()=>pool.query('UPDATE cv_ocpp_connector_live SET power_w=NULL,power_updated_at=NULL WHERE identity=$1 AND tenant_id=$2',[identity,ctx.tenantId])).then(()=>state(ctx,{action:'Connected'}))
           .catch(e=>console.error('OCPP open:',e.code||e.message));
         let pending=0;
         let pong=true;
@@ -777,16 +779,22 @@ export function createOcppApi({pool,getActor,bridge,port,env}){
           ' JOIN cv_point_access a ON a.chargepoint_id=p.id AND a.tenant_id=p.tenant_id'+
           ' WHERE l.tenant_id=$1 AND a.user_id=$2',[tenantId,actor.id]):
           await pool.query('SELECT l.identity,l.status,l.action,l.energy_wh,l.power_w,'+liveFields+liveSource+' WHERE l.tenant_id=$1',[tenantId]);
-        const connectorFields='x.station_id,x.connector_id,x.status,x.energy_wh,x.power_w,x.simulated,x.last_seen,x.power_updated_at,x.status_changed_at,x.error_code,x.error_info';
+        // Keep last known status in the DB for diagnostics and offline display.
+        // A connected master cannot confirm a connector on its behalf.
+        const unconfirmed='l.connected IS TRUE AND (x.status_reported_at IS NULL OR c.last_connected_at IS NULL OR x.status_reported_at<c.last_connected_at)';
+        const field=name=>'CASE WHEN '+unconfirmed+' THEN NULL ELSE x.'+name+' END AS '+name;
+        const connectorFields='x.station_id,x.connector_id,'+['status','power_w','power_updated_at','error_code','error_info'].map(field).join(',')+
+          ',x.energy_wh,x.simulated,x.last_seen,x.status_changed_at,x.status_reported_at';
+        const connectorSource=' FROM cv_ocpp_connector_live x JOIN cv_ocpp_credentials c ON c.identity=x.identity AND c.tenant_id=x.tenant_id LEFT JOIN cv_ocpp_live l ON l.identity=x.identity AND l.tenant_id=x.tenant_id';
         const transactionState=await pool.query(
           'SELECT chargepoint_id AS point_id,remote_paused FROM cv_ocpp_transactions WHERE tenant_id=$1 AND NOT simulated AND stopped_at IS NULL AND ($2::uuid IS NULL OR user_id=$2)',
           [tenantId,actor.role==='user'?actor.id:null]);
         const cs=actor.role==='user'?
-          await pool.query('SELECT p.id AS point_id,'+connectorFields+' FROM cv_ocpp_connector_live x'+
+          await pool.query('SELECT p.id AS point_id,'+connectorFields+connectorSource+
             ' JOIN cv_chargepoints p ON p.ocpp_identity=x.identity AND p.station_id=x.station_id AND p.tenant_id=x.tenant_id AND p.connector_number=x.connector_id'+
             ' JOIN cv_point_access a ON a.chargepoint_id=p.id AND a.tenant_id=p.tenant_id'+
             ' WHERE x.tenant_id=$1 AND a.user_id=$2',[tenantId,actor.id]):
-          await pool.query('SELECT x.identity,'+connectorFields+' FROM cv_ocpp_connector_live x WHERE x.tenant_id=$1',[tenantId]);
+          await pool.query('SELECT x.identity,'+connectorFields+connectorSource+' WHERE x.tenant_id=$1',[tenantId]);
         return sendJSON(res,200,{
           live:actor.role==='user'?r.rows.map(({identity,status,action,energy_wh,power_w,...x})=>x):r.rows,
           connectors:actor.role==='user'?cs.rows.map(({identity,...x})=>x):cs.rows,
