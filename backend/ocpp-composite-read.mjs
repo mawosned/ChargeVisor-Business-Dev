@@ -37,3 +37,26 @@ export function summarizeCompositeSchedule(reply){
     note:'OCPP meldet einen wirksamen Ladeplan. Dessen Ursprung (Wallbox/CSMS/Altprofil) ist damit nicht bewiesen.'
   };
 }
+
+export const diagnosticKeys=['SupportedFeatureProfiles','MeterValuesSampledData','MeterValuesAlignedData',
+  'MeterValueSampleInterval','ClockAlignedDataInterval','StopTransactionOnEVSideDisconnect',
+  'TransactionMessageAttempts','TransactionMessageRetryInterval'];
+export function diagnosticConfig(reply){
+  return (Array.isArray(reply?.configurationKey)?reply.configurationKey:[])
+    .filter(x=>diagnosticKeys.includes(x?.key)&&typeof x.value==='string')
+    .slice(0,diagnosticKeys.length).map(x=>({key:x.key,value:x.value.slice(0,500)}));
+}
+export function currentSample(row,received=Date.now()){
+  const time=typeof row?.timestamp==='string'?Date.parse(row.timestamp):NaN;
+  if(!Number.isFinite(time)||time<received-120000||time>received+30000)return null;
+  let offeredA=null;const importedA={};
+  for(const s of (Array.isArray(row?.sampledValue)?row.sampledValue:[]).slice(0,16)){
+    if(!s||s.format==='SignedData'||typeof s.value!=='string'||!s.value.trim()||
+      (s.unit||'A')!=='A')continue;
+    const value=Number(s.value);
+    if(!Number.isFinite(value)||value<0||value>1000)continue;
+    if(s.measurand==='Current.Offered'&&!s.phase)offeredA=value;
+    if(s.measurand==='Current.Import'&&(!s.phase||['L1','L2','L3'].includes(s.phase)))importedA[s.phase||'total']=value;
+  }
+  return offeredA===null&&!Object.keys(importedA).length?null:{sampleMs:Math.min(time,received),offeredA,importedA};
+}

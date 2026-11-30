@@ -6,7 +6,7 @@ import {createPhysicalOcpp,ensurePhysicalOcppSchema} from './physical-ocpp.mjs';
 import {chargingReport} from './charging-report.mjs';
 import {applyLuminaFreecharge,handleFreechargeConfiguration} from './freecharge.mjs';
 import {validateOcppCsmsCommand,validateOcppCsmsResponse} from './ocpp-command-catalog.mjs';
-import {summarizeCompositeSchedule} from './ocpp-composite-read.mjs';
+import {summarizeCompositeSchedule,currentSample,diagnosticConfig,diagnosticKeys} from './ocpp-composite-read.mjs';
 import {createOcppTestVerifier} from './ocpp-test-verifier.mjs';
 import {getPowerRecoveryStatus} from './ocpp-power-recovery.mjs';
 import {createFirmwareManager,ensureFirmwareSchema} from './ocpp-firmware.mjs';
@@ -43,6 +43,12 @@ export async function ensureOcppSchema(pool){
   await pool.query('CREATE INDEX IF NOT EXISTS cv_ocpp_transactions_station_idx ON cv_ocpp_transactions(identity,started_at DESC)');
   await ensureTestRfidSchema(pool);
   await ensurePhysicalOcppSchema(pool);
+  // A separate registry leaves existing billing rows and raw events untouched.
+  await pool.query(`CREATE TABLE IF NOT EXISTS cv_ocpp_owned_pause_profiles (
+    transaction_id bigint PRIMARY KEY REFERENCES cv_ocpp_transactions(id) ON DELETE CASCADE,
+    identity text NOT NULL, tenant_id uuid NOT NULL, connector_id integer NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+  )`);
   await ensureFirmwareSchema(pool);
   await pool.query(`ALTER TABLE cv_ocpp_connector_live
     ADD COLUMN IF NOT EXISTS status_changed_at timestamptz,
@@ -111,6 +117,43 @@ export function createOcppBridge(pool,env=process.env){
     await pool.query('INSERT INTO cv_ocpp_events(identity,tenant_id,action,payload,simulated) VALUES($1,$2,$3,$4,$5)',
       [ctx.identity,ctx.tenantId,action,JSON.stringify(data),ctx.simulated]);
   }
+  async function rememberPauseProfile(ctx,id,connector){
+    return pool.query(`INSERT INTO cv_ocpp_owned_pause_profiles(transaction_id,identity,tenant_id,connector_id)
+      SELECT id,identity,tenant_id,connector_id FROM cv_ocpp_transactions
+      WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4 AND NOT simulated
+      ON CONFLICT(transaction_id) DO NOTHING`,[id,ctx.identity,ctx.tenantId,connector]);
+  }
+  async function clearOwnedPause(ctx,id,connector){
+    const status=await sendCommand(ctx,'ClearChargingProfile',{id});
+    if(!['Accepted','Unknown'].includes(status))return status;
+    // Unknown is an action-specific, successful "not present" outcome.
+    await pool.query('DELETE FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4',
+      [id,ctx.identity,ctx.tenantId,connector]);
+    await pool.query('UPDATE cv_ocpp_transactions SET remote_paused=false WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4 AND stopped_at IS NULL',
+      [id,ctx.identity,ctx.tenantId,connector]);
+    await event(ctx,'CSMS.ClearChargingProfile',{profileId:id,connectorId:connector,responseStatus:status});
+    return status;
+  }
+  async function cleanupEndedPause(ctx){
+    const busy=()=>ctx.simulated||active.get(ctx.identity)!==ctx||ctx.ws.readyState!==WebSocket.OPEN||
+       ctx.pendingCommand||ctx.controlling||ctx.configuringFreecharge||ctx.advancedInProgress||ctx.firmwareInProgress;
+    if(busy())return;
+    // Do not block a normal user command while checking an empty cleanup queue.
+    const {rows:[profile]}=await pool.query(`SELECT q.transaction_id,q.connector_id
+      FROM cv_ocpp_owned_pause_profiles q JOIN cv_ocpp_transactions t ON t.id=q.transaction_id
+        AND t.identity=q.identity AND t.tenant_id=q.tenant_id AND t.connector_id=q.connector_id
+      WHERE q.identity=$1 AND q.tenant_id=$2 AND t.stopped_at IS NOT NULL AND NOT t.simulated
+      ORDER BY q.created_at LIMIT 1`,[ctx.identity,ctx.tenantId]);
+    if(!profile||busy())return;
+    const id=Number(profile.transaction_id);
+    if(!Number.isSafeInteger(id)||id<1||id>2147483647)return;
+    ctx.advancedInProgress=true;
+    try{await clearOwnedPause(ctx,id,profile.connector_id);}
+    finally{ctx.advancedInProgress=false;}
+  }
+  function scheduleEndedPauseCleanup(ctx){
+    void cleanupEndedPause(ctx).catch(e=>console.error('OCPP pause cleanup:',e.code||e.message));
+  }
   async function process(ctx,frame){
     const c=asCall(frame);
     if(!c){ctx.ws.close(1002,'OCPP 1.6J Format erwartet');return;}
@@ -127,7 +170,7 @@ export function createOcppBridge(pool,env=process.env){
         reply({status:'Accepted',currentTime:now(),interval:60});return;
       }
       case 'Heartbeat':
-        await state(ctx,{action:c.action});await event(ctx,c.action,{});reply({currentTime:now()});return;
+        await state(ctx,{action:c.action});await event(ctx,c.action,{});reply({currentTime:now()});scheduleEndedPauseCleanup(ctx);return;
       case 'StatusNotification': {
         const valid=['Available','Preparing','Charging','SuspendedEVSE','SuspendedEV','Finishing','Reserved','Unavailable','Faulted'];
         const connectorId=Number(p.connectorId);
@@ -142,8 +185,10 @@ export function createOcppBridge(pool,env=process.env){
       case 'MeterValues': {
         const connectorId=Number(p.connectorId);
         if(!Number.isInteger(connectorId)||connectorId<0||connectorId>128){fail('PropertyConstraintViolation','Ungültiger Connector');return;}
-        let energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null;
+        let energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null,currentTelemetry=null;
         for(const row of (Array.isArray(p.meterValue)?p.meterValue:[]).slice(-3)){
+          const currents=currentSample(row);
+          if(currents&&(!currentTelemetry||currents.sampleMs>=currentTelemetry.sampleMs))currentTelemetry=currents;
           let reportedPower=null;
           const phasePower=new Map();
           for(const s of (Array.isArray(row?.sampledValue)?row.sampledValue:[]).slice(0,16)){
@@ -184,7 +229,7 @@ export function createOcppBridge(pool,env=process.env){
         // Only connector 0 may supply an explicit station-level reading.
         await state(ctx,{action:c.action,energyWh,powerW:connectorId===0?livePowerW:null});
         if(connectorId>0)await connectorState(ctx,connectorId,{energyWh,powerW:livePowerW,powerAt});
-        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs});
+        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs,...(currentTelemetry?{currentTelemetry}:{})});
         reply({});return;
       }
       case 'Authorize': {
@@ -229,7 +274,14 @@ export function createOcppBridge(pool,env=process.env){
             await invalidateStoppedPower(ctx,result.connectorId);
             await event(ctx,c.action,{transactionId:p.transactionId,meterStop:p.meterStop,connectorId:result.connectorId,stoppedSampleMs:Math.min(Date.parse(p.timestamp),Date.now())});
           }
-          reply({});return;
+          // Register legacy, confirmed pauses only when a real Stop arrives.
+          if(result.connectorId){
+            await pool.query(`INSERT INTO cv_ocpp_owned_pause_profiles(transaction_id,identity,tenant_id,connector_id)
+              SELECT id,identity,tenant_id,connector_id FROM cv_ocpp_transactions
+              WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND stopped_at IS NOT NULL AND remote_paused AND NOT simulated
+              ON CONFLICT(transaction_id) DO NOTHING`,[p.transactionId,ctx.identity,ctx.tenantId]);
+          }
+          reply({});scheduleEndedPauseCleanup(ctx);return;
         }
         const id=Number(p.transactionId),meterStop=Number(p.meterStop);
         if(!Number.isSafeInteger(id)||id<=0||!Number.isFinite(meterStop)||meterStop<0){
@@ -290,7 +342,7 @@ export function createOcppBridge(pool,env=process.env){
         clearTimeout(timer);
         resolve(status);
       }
-      ctx.pendingCommand={id,finish,raw};
+      ctx.pendingCommand={id,finish,raw,action};
       ctx.ws.send(JSON.stringify([2,id,action,payload]),error=>{
         if(error)finish(raw?{ok:false,error:'Disconnected'}:'Disconnected');
       });
@@ -314,7 +366,7 @@ export function createOcppBridge(pool,env=process.env){
       return;
     }
     const status=frame[2]?.status;
-    const valid=frame.length===3&&['Accepted','Rejected','RebootRequired','NotSupported'].includes(status);
+    const valid=frame.length===3&&(['Accepted','Rejected','RebootRequired','NotSupported'].includes(status)||(pending.action==='ClearChargingProfile'&&status==='Unknown'));
     pending.finish(valid?status:'InvalidResponse');
   }
   async function advancedCommand(station,action,payload){
@@ -342,7 +394,7 @@ export function createOcppBridge(pool,env=process.env){
     if(!ctx||ctx.tenantId!==point.tenant_id||ctx.stationId!==point.station_id||
       ctx.simulated||ctx.ws.readyState!==WebSocket.OPEN)
       return {code:409,body:{error:'Die Wallbox ist nicht mit ChargeVisor verbunden'}};
-    if(ctx.configuringFreecharge||ctx.controlling||ctx.firmwareInProgress)
+    if(ctx.configuringFreecharge||ctx.controlling||ctx.pendingCommand||ctx.advancedInProgress||ctx.firmwareInProgress)
       return {code:409,body:{error:'Für diese Wallbox läuft bereits ein Konfigurationsauftrag'}};
     ctx.configuringFreecharge=true;
     try{
@@ -367,6 +419,26 @@ export function createOcppBridge(pool,env=process.env){
     ctx.advancedInProgress=true;
     try{
       const result=await sendCommand(ctx,'GetCompositeSchedule',request,{raw:true});
+      if(!result.ok&&result.error==='NotSupported'){
+        // No standard OCPP 1.6 command lists installed profiles. Read only
+        // explicitly allowlisted settings and actual reported meter samples.
+        const config=await sendCommand(ctx,'GetConfiguration',{key:diagnosticKeys},{raw:true});
+        const configuration=config.ok?diagnosticConfig(config.response):[];
+        const evidence=await pool.query(`
+          SELECT payload->'currentTelemetry' AS reading
+          FROM cv_ocpp_events WHERE tenant_id=$1 AND identity=$2 AND NOT simulated
+            AND action='MeterValues' AND payload->>'connectorId'=$3
+            AND created_at>=now()-interval '2 minutes'
+            AND jsonb_typeof(payload->'currentTelemetry'->'sampleMs')='number'
+            AND (payload->'currentTelemetry'->>'sampleMs')::numeric>=extract(epoch FROM now()-interval '2 minutes')*1000
+          ORDER BY (payload->'currentTelemetry'->>'sampleMs')::numeric DESC,id DESC LIMIT 1`,
+          [ctx.tenantId,ctx.identity,String(point.connector_number)]);
+        return {code:200,connectorId:point.connector_number,diagnostic:{
+          status:'NotSupported',reported:false,periods:[],unit:null,configuration,
+          current:evidence.rows[0]?.reading||null,
+          note:'GetCompositeSchedule nicht unterstützt. Messwerte und Konfiguration sind keine Liste aktiver Ladeprofile. Die Ursache eines Limits ist damit nicht bewiesen.'
+        }};
+      }
       if(!result.ok)return {
         code:result.error==='NotSupported'?422:409,
         error:result.error==='NotSupported'?'Wallbox unterstützt GetCompositeSchedule nicht':
@@ -384,7 +456,7 @@ export function createOcppBridge(pool,env=process.env){
     const ctx=active.get(point.ocpp_identity);
     if(!ctx||ctx.tenantId!==point.tenant_id||ctx.stationId!==point.station_id||ctx.simulated||
        ctx.ws.readyState!==WebSocket.OPEN)return {code:409,error:'Die Wallbox ist offline'};
-    if(ctx.configuringFreecharge||ctx.controlling||ctx.pendingCommand||ctx.firmwareInProgress)return {code:409,error:'Die Wallbox verarbeitet bereits einen Befehl'};
+    if(ctx.configuringFreecharge||ctx.controlling||ctx.pendingCommand||ctx.advancedInProgress||ctx.firmwareInProgress)return {code:409,error:'Die Wallbox verarbeitet bereits einen Befehl'};
     const connector=point.connector_number;
     ctx.controlling=true;
     try{
@@ -393,7 +465,7 @@ export function createOcppBridge(pool,env=process.env){
         [point.tenant_id,point.ocpp_identity,connector]);
       if(actor.role==='user'&&tx&&tx.user_id!==actor.id)return {code:403,error:'Dieser Ladevorgang gehört einem anderen Nutzer'};
       const id=Number(tx?.id);
-      let action,payload,paused;
+      let action,payload,paused,newPauseRecord=false;
       if(command==='reset'){
         const busy=await pool.query('SELECT 1 FROM cv_ocpp_transactions WHERE identity=$1 AND NOT simulated AND stopped_at IS NULL LIMIT 1',[ctx.identity]);
         if(busy.rowCount)return {code:409,error:'Vor dem Neustart alle Ladevorgänge beenden'};
@@ -414,17 +486,20 @@ export function createOcppBridge(pool,env=process.env){
       }else if(command==='stop'){
         [action,payload]=['RemoteStopTransaction',{transactionId:id}];
       }else if(command==='pause'&&tx){
+        newPauseRecord=(await rememberPauseProfile(ctx,id,connector)).rowCount>0;
         [action,payload]=['SetChargingProfile',{connectorId:connector,csChargingProfiles:{
           chargingProfileId:id,transactionId:id,stackLevel:0,chargingProfilePurpose:'TxProfile',
           chargingProfileKind:'Relative',chargingSchedule:{chargingRateUnit:'A',chargingSchedulePeriod:[{startPeriod:0,limit:0}]}
         }}];
         paused=true;
-      }else if(command==='start'&&tx.remote_paused){
+      }else if((command==='start'||command==='resume')&&tx.remote_paused){
         [action,payload]=['ClearChargingProfile',{id}];
         paused=false;
       }else return {code:409,error:'Der aktuelle Ladezustand erlaubt diesen Befehl nicht'};
-      const status=await sendCommand(ctx,action,payload);
-      if(status!=='Accepted'){
+      const status=action==='ClearChargingProfile'?await clearOwnedPause(ctx,id,connector):await sendCommand(ctx,action,payload);
+      if(status!=='Accepted'&&!(action==='ClearChargingProfile'&&status==='Unknown')){
+        if(action==='SetChargingProfile'&&newPauseRecord&&!tx.remote_paused&&['Rejected','NotSupported'].includes(status))
+          await pool.query('DELETE FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4',[id,ctx.identity,ctx.tenantId,connector]);
         if(action==='RemoteStartTransaction')ctx.remoteStart=null;
         return {code:409,error:status==='Timeout'?'Die Wallbox antwortet nicht':'Die Wallbox hat den Befehl nicht bestätigt ('+status+')'};
       }
@@ -432,8 +507,8 @@ export function createOcppBridge(pool,env=process.env){
         await pool.query('UPDATE cv_ocpp_transactions SET remote_paused=$2 WHERE id=$1 AND stopped_at IS NULL',[tx.id,paused]);
       await pool.query('INSERT INTO cv_audit(actor_id,tenant_id,action,target_id) VALUES($1,$2,$3,$4)',
         [actor.id,point.tenant_id,'ocpp_'+command,point.id]);
-      return {code:200,status};
-    }finally{ctx.controlling=false;}
+      return {code:200,status:action==='ClearChargingProfile'?'Accepted':status};
+    }finally{ctx.controlling=false;scheduleEndedPauseCleanup(ctx);}
   }
   async function upgrade(req,socket,head){
     let identity;
@@ -676,12 +751,12 @@ export function createOcppApi({pool,getActor,bridge,port,env}){
         try{body=JSON.parse(Buffer.concat(chunks).toString());}catch{return sendJSON(res,400,{error:'Ungültige Anfrage'});}
         const {pointId,command}=body||{};
         const tid=actor.role==='superadmin'?body?.tenantId:tenantId;
-        if(!validUuid(tid)||!validUuid(pointId)||!['start','stop','pause','reset'].includes(command))
+        if(!validUuid(tid)||!validUuid(pointId)||!['start','stop','pause','reset','resume'].includes(command))
           return sendJSON(res,400,{error:'Ladepunkt und Befehl prüfen'});
         const permitted=actor.role==='superadmin'||(command==='reset'?
           actor.role==='admin'&&actor.can_reset_station===true:
           ['admin','user'].includes(actor.role)&&actor.can_control_charging===true);
-        if(!permitted)return sendJSON(res,403,{error:'Premium-Funktion. Kontaktiere Walectra für die Freischaltung.'});
+        if(!permitted||command==='resume'&&actor.role!=='superadmin')return sendJSON(res,403,{error:'Premium-Funktion. Kontaktiere Walectra für die Freischaltung.'});
         const {rows:[point]}=await pool.query(`
           SELECT p.* FROM cv_chargepoints p JOIN cv_stations s ON s.id=p.station_id AND s.tenant_id=p.tenant_id
           JOIN cv_tenants t ON t.id=p.tenant_id WHERE p.id=$1 AND p.tenant_id=$2 AND p.enabled AND NOT s.is_simulator

@@ -273,13 +273,13 @@ try{
   await post(control,admin.cookie,{pointId:connector,command:'start'},403);
   await request('/api/users/'+admin.id+'/charging-permissions',{method:'PUT',cookie:superadmin,
     body:{tenantId:tenant.id,canControlCharging:true,canResetStation:true}});
-  const command=async(name,expected)=>{
-    const response=post(control,admin.cookie,{pointId:connector,command:name},200);
-    const [raw]=await once(resumed,'message',{signal:AbortSignal.timeout(5000)});
+  const command=async(name,expected,{socket=resumed,cookie=admin.cookie,replyStatus='Accepted'}={})=>{
+    const response=post(control,cookie,{tenantId:tenant.id,pointId:connector,command:name},200);
+    const [raw]=await once(socket,'message',{signal:AbortSignal.timeout(5000)});
     const [type,requestId,action,payload]=JSON.parse(raw);
     assert.equal(type,2);
     assert.equal(action,expected);
-    resumed.send(JSON.stringify([3,requestId,{status:'Accepted'}]));
+    socket.send(JSON.stringify([3,requestId,{status:replyStatus}]));
     assert.equal((await response).status,'Accepted');
     return payload;
   };
@@ -294,7 +294,16 @@ try{
   assert.equal(pause.csChargingProfiles.chargingSchedule.chargingSchedulePeriod[0].limit,0);
   const live=await request('/api/ocpp/live',{cookie:admin.cookie});
   assert.ok(live.data.transactions.some(t=>t.point_id===connector&&t.remote_paused));
-  assert.equal((await command('start','ClearChargingProfile')).id,tx);
+  // Unknown is the valid "already absent" outcome, not a failed Resume.
+  assert.equal((await command('start','ClearChargingProfile',{replyStatus:'Unknown'})).id,tx);
+  assert.equal((await pool.query('SELECT remote_paused FROM cv_ocpp_transactions WHERE id=$1',[tx])).rows[0].remote_paused,false);
+  await command('pause','SetChargingProfile');
+  await call(resumed,'StatusNotification',{connectorId:1,status:'Charging',errorCode:'NoError'});
+  await post(control,admin.cookie,{pointId:connector,command:'resume'},403);
+  const pauseProfileCleared=await command('resume','ClearChargingProfile',{cookie:superadmin});
+  assert.deepEqual(pauseProfileCleared,{id:tx});
+  assert.equal((await pool.query('SELECT remote_paused FROM cv_ocpp_transactions WHERE id=$1',[tx])).rows[0].remote_paused,false);
+  console.log('PASS explicit scoped pause recovery during Charging and idempotent Unknown response');
   assert.equal((await command('stop','RemoteStopTransaction')).transactionId,tx);
   // Real PostgreSQL + genuine authenticated OCPP connection: stale live
   // readings must not survive Stop or leak from connector to master.
@@ -305,6 +314,38 @@ try{
       {value:String(value),measurand:'Power.Active.Import',unit:'W'}
     ]}]});
   assert.equal((await call(resumed,'MeterValues',sample(1,powerAt,11040,tx)))[0],3);
+  // Real OCPP CALLERROR from a Lumina-like charger: no schedule support.
+  // The fallback must read only configuration and meter evidence, never write.
+  const currentMeter={connectorId:1,transactionId:tx,meterValue:[{timestamp:new Date().toISOString(),sampledValue:[
+    {measurand:'Current.Offered',value:'6',unit:'A'},
+    {measurand:'Current.Import',value:'5.9',unit:'A',phase:'L1'},
+    {measurand:'Power.Active.Import',value:'1320',unit:'W'}
+  ]}]};
+  assert.equal((await call(resumed,'MeterValues',currentMeter))[0],3);
+  const diag=post('/api/ocpp/composite-schedule',superadmin,{tenantId:tenant.id,pointId:connector},200);
+  let [incoming]=await once(resumed,'message',{signal:AbortSignal.timeout(5000)});
+  let [kind,msgId,action,payload]=JSON.parse(incoming);
+  assert.equal(kind,2);assert.equal(action,'GetCompositeSchedule');
+  assert.equal(payload.connectorId,1);
+  const next=once(resumed,'message',{signal:AbortSignal.timeout(5000)});
+  resumed.send(JSON.stringify([4,msgId,'NotSupported','Unsupported',{}]));
+  [incoming]=await next;
+  [kind,msgId,action,payload]=JSON.parse(incoming);
+  assert.equal(kind,2);assert.equal(action,'GetConfiguration');
+  assert.ok(payload.key.includes('MeterValuesSampledData'));assert.ok(!payload.key.includes('AuthorizationKey'));
+  resumed.send(JSON.stringify([3,msgId,{configurationKey:[
+    {key:'MeterValuesSampledData',value:'Current.Offered,Current.Import',readonly:false},
+    {key:'AuthorizationKey',value:'test secret ignored',readonly:false}
+  ]}]));
+  const diagnosis=(await diag).diagnostic;
+  assert.equal(diagnosis.status,'NotSupported');
+  assert.equal(diagnosis.reported,false);
+  assert.equal(diagnosis.current.offeredA,6);
+  assert.equal(diagnosis.current.importedA.L1,5.9);
+  assert.equal(diagnosis.configuration.length,1);
+  console.log('PASS unsupported composite fallback uses real OCPP read-only config and reported current');
+  // Restore existing regression fixture, no weakening of its assertions.
+  assert.equal((await call(resumed,'MeterValues',sample(1,new Date().toISOString(),11040,tx)))[0],3);
   const readPower=async n=>(await pool.query('SELECT power_w,power_updated_at FROM cv_ocpp_connector_live WHERE identity=$1 AND connector_id=$2',[credentials.identity,n])).rows[0];
   assert.equal(Number((await readPower(1)).power_w),11040);
   assert.ok((await readPower(1)).power_updated_at);
@@ -428,6 +469,47 @@ try{
   assert.ok(complete.rows[0].stopped_at);
   console.log('PASS physical power loss: open transaction unbilled after abrupt disconnect, '+
     'then closed with actual PowerLoss StopTransaction on reconnect');
+  // Owned pause must remain until actual StopTransaction; RemoteStop Accepted
+  // is NOT a confirmed stop and must not invent billing data.
+  const finalTx=(await call(recovered,'StartTransaction',{connectorId:1,idTag:recoveryCard,meterStart:4200,timestamp:new Date().toISOString()}))[2].transactionId;
+  assert.ok(finalTx>0);
+  await command('pause','SetChargingProfile',{socket:recovered});
+  await command('stop','RemoteStopTransaction',{socket:recovered});
+  assert.equal((await pool.query('SELECT stopped_at FROM cv_ocpp_transactions WHERE id=$1',[finalTx])).rows[0].stopped_at,null);
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1',[finalTx])).rows[0].n,1);
+  function nextClear(){
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{recovered.off('message',onMessage);reject(Error('Expected owned-profile cleanup'));},5000);
+      function onMessage(buffer){
+        const f=JSON.parse(buffer);
+        if(f[0]!==2)return;
+        clearTimeout(timer);recovered.off('message',onMessage);resolve(f);
+      }
+      recovered.on('message',onMessage);
+    });
+  }
+  let pendingClear=nextClear();
+  assert.equal((await call(recovered,'StopTransaction',{transactionId:finalTx,meterStop:4250,timestamp:new Date().toISOString(),reason:'Remote'}))[0],3);
+  let requestClear=await pendingClear;
+  assert.equal(requestClear[2],'ClearChargingProfile');
+  assert.deepEqual(requestClear[3],{id:finalTx});
+  recovered.send(JSON.stringify([3,requestClear[1],{status:'Rejected'}]));
+  await new Promise(resolve=>setTimeout(resolve,150));
+  assert.equal((await pool.query('SELECT count(*)::int AS n FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1',[finalTx])).rows[0].n,1);
+  pendingClear=nextClear();
+  await call(recovered,'Heartbeat',{});
+  requestClear=await pendingClear;
+  assert.equal(requestClear[2],'ClearChargingProfile');
+  assert.deepEqual(requestClear[3],{id:finalTx});
+  recovered.send(JSON.stringify([3,requestClear[1],{status:'Unknown'}]));
+  for(let tries=0;tries<40;tries++){
+    if(!(await pool.query('SELECT 1 FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1',[finalTx])).rowCount)break;
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  assert.equal((await pool.query('SELECT 1 FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1',[finalTx])).rowCount,0);
+  assert.equal(Number((await pool.query('SELECT meter_stop_wh FROM cv_ocpp_transactions WHERE id=$1',[finalTx])).rows[0].meter_stop_wh),4250);
+  await post(control,superadmin,{tenantId:tenant.id,pointId:connector,command:'resume'},409);
+  console.log('PASS owned profile cleanup after confirmed Stop, retry after Rejected and no accidental new start');
   await request('/api/tenants/'+tenant.id,{method:'PATCH',cookie:superadmin,body:{status:'suspended'}});
   await request('/api/users',{cookie:admin.cookie,status:401});
   console.log('Verified two physical connectors: scoped RFID, reconnect, signed meter metadata, tariff snapshot, complete paginated exports and tenant suspension.');

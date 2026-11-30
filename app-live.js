@@ -589,9 +589,20 @@
       const rows=data.reported?parts.map(p=>
         '<li>Ab '+esc(p.startSecond)+' s: <strong>'+esc(p.limit)+' '+esc(data.unit)+
         '</strong>'+(p.numberPhases?' · '+esc(p.numberPhases)+' Phasen':'')+'</li>').join(''):'';
+      const fallback=data.status==='NotSupported';
+      const current=data.current;
+      const offered=current?.offeredA!=null?esc(current.offeredA)+' A':'Nicht gemeldet';
+      const imported=Object.entries(current?.importedA||{}).map(([phase,value])=>esc(phase)+': '+esc(value)+' A').join(' · ')||'Nicht gemeldet';
+      const config=Array.isArray(data.configuration)?data.configuration:[];
       modal('OCPP-Ladeprofil – '+point.location,
         '<p><strong>GetCompositeSchedule · Connector '+esc(result.connectorId)+'</strong></p>'+
-        (rows?'<ul>'+rows+'</ul>':'<p>Kein auswertbarer Ladeplan übermittelt.</p>')+
+        (fallback?'<p>Die Wallbox unterstützt diese Ladeplanabfrage nicht.</p><div class="detail-grid">'+
+          '<div><small>Von Wallbox angeboten</small><strong>'+offered+'</strong></div>'+
+          '<div><small>Vom Fahrzeug aufgenommen</small><strong>'+imported+'</strong></div></div>'+
+          (current?'<p class="inline-help">Messzeit: '+esc(new Date(current.sampleMs).toLocaleString('de-DE'))+'</p>':
+            '<p class="inline-help">Keine frischen Strom-Messwerte empfangen. Fehlende Werte sind nicht 0 A.</p>')+
+          (config.length?'<details><summary>OCPP-Konfiguration (nur gelesen)</summary><ul>'+config.map(x=>'<li>'+esc(x.key)+': '+esc(x.value)+'</li>').join('')+'</ul></details>':''):
+          rows?'<ul>'+rows+'</ul>':'<p>Kein auswertbarer Ladeplan übermittelt.</p>')+
         '<p class="inline-help">'+esc(data.note||
           'Keine Aussage über den Ursprung der Strombegrenzung möglich.')+'</p>'+
         '<p class="inline-help">Nur ausgelesen. Keine Änderung an Ladestrom, Profilen oder Wallbox.</p>'+
@@ -834,7 +845,9 @@
             if(state.role!=='user')html+='<div class="point-actions"><button class="btn ghost small" data-access="'+esc(p.id)+'">Nutzer zuweisen</button></div>';
             if(state.role==='super')html+='<div class="point-actions"><button class="btn ghost small" data-edit-point="'+esc(p.id)+'">Umbenennen</button><button class="btn ghost small" data-toggle-point="'+esc(p.id)+'">'+(p.disabled?'Aktivieren':'Deaktivieren')+'</button>'+
               (station&&!station.isSimulator&&p.ocppId?'<button class="btn ghost small" data-charge-mode="'+esc(p.id)+'">Lademodus: '+(p.freechargeEnabled?'Freecharge':'RFID')+'</button>':'')+
-              (station&&!station.isSimulator&&p.ocppId?'<button type="button" class="btn ghost small" data-read-composite="'+esc(p.id)+'">OCPP-Ladeprofil prüfen</button>':'')+'</div>';
+              (station&&!station.isSimulator&&p.ocppId?'<button type="button" class="btn ghost small" data-read-composite="'+esc(p.id)+'">OCPP-Ladeprofil prüfen</button>':'')+
+              (!preview&&!liveUnavailable&&live?.connected&&station&&!station.isSimulator&&activeCharge(p)?.remote_paused?
+                '<button type="button" class="btn ghost small" data-ocpp-control="resume" data-point-id="'+esc(p.id)+'" aria-label="ChargeVisor-Pausenprofil aufheben">ChargeVisor-Pausenprofil aufheben</button>':'')+'</div>';
             if(station&&!station.isSimulator)html+='<div class="point-actions">'+
               (state.role==='super'?'<button class="btn ghost small" data-extend-station="'+esc(station.id)+'">Ladepunkte erweitern</button>':'')+
               (state.role!=='user'?controlButton(p,'reset','Ladestation neu starten','Ladestation neu starten',canReset()):'')+'</div>';

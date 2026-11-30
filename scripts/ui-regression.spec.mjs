@@ -1027,3 +1027,57 @@ test('Failed, malformed and recovered live polling preserves design and never cl
   await expect(page.locator('#content [role="status"]')).toHaveCount(0);
   await expect(row.locator('.cv-point-status')).toContainText('Lädt');
 });
+
+
+test('Superadmin can recover an inconsistent owned pause in existing technical details without changing regular charging controls',async({page})=>{
+  await mockBackend(page,'superadmin','individual');
+  const structure=mockOverview(A,'individual');
+  structure.stations[0].is_simulator=false;
+  await page.route('**/api/structure/overview?**',route=>route.fulfill({json:structure}));
+  let paused=true,commands=[];
+  await page.route('**/api/ocpp/live?**',route=>route.fulfill({json:{
+    live:[{station_id:STATION,identity:'cvci000001',connected:true}],
+    connectors:[{station_id:STATION,identity:'cvci000001',connector_id:1,status:'Charging',
+      power_w:1320,power_updated_at:new Date().toISOString()}],
+    transactions:[{point_id:POINT,remote_paused:paused}]
+  }}));
+  await page.route('**/api/ocpp/control',route=>{
+    commands.push(route.request().postDataJSON());
+    paused=false;
+    return route.fulfill({json:{status:'Accepted'}});
+  });
+  await page.goto('/app');
+  await page.locator('#nav [data-page="sites"]').click();
+  const row=page.locator('.point-row').filter({hasText:'Stellplatz A1'});
+  await expect(row.locator('.cv-point-controls button')).toHaveCount(1);
+  await expect(row.getByRole('button',{name:'Ladevorgang pausieren'})).toBeVisible();
+  await row.locator('[data-expand]').click();
+  const recovery=page.getByRole('button',{name:'ChargeVisor-Pausenprofil aufheben'});
+  await expect(recovery).toBeVisible();
+  let diagnostics=0;
+  await page.route('**/api/ocpp/composite-schedule',route=>{
+    diagnostics++;
+    expect(route.request().postDataJSON().pointId).toBe(POINT);
+    return route.fulfill({json:{connectorId:1,diagnostic:{
+      status:'NotSupported',reported:false,periods:[],unit:null,
+      current:{sampleMs:Date.now(),offeredA:6,importedA:{L1:5.9}},
+      configuration:[{key:'MeterValuesSampledData',value:'Current.Offered,Current.Import'}]
+    }}});
+  });
+  await page.getByRole('button',{name:'OCPP-Ladeprofil prüfen'}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog).toContainText('Von Wallbox angeboten');
+  await expect(dialog).toContainText('6 A');
+  await expect(dialog).toContainText('L1: 5.9 A');
+  await expect(dialog).toContainText('Keine Änderung an Ladestrom');
+  await dialog.getByRole('button',{name:'Schließen'}).click();
+  expect(diagnostics).toBe(1);
+  expect(commands).toHaveLength(0);
+  await recovery.click();
+  await expect.poll(()=>commands.length).toBe(1);
+  expect(commands[0].pointId).toBe(POINT);
+  expect(commands[0].command).toBe('resume');
+  await expect(recovery).toHaveCount(0);
+  await expect(row.locator('.cv-point-controls button')).toHaveCount(1);
+  await expect(row.getByRole('button',{name:'Ladevorgang pausieren'})).toBeVisible();
+});
