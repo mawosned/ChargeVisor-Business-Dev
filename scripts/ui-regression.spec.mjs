@@ -1102,7 +1102,7 @@ test('only superadmin can request and download a received Lumina diagnosis',asyn
   });
   await page.route('**/api/ocpp/diagnostics?**',route=>{
     refreshes++;
-    return route.fulfill({json:{...job,state:'received',bytes:1234}});
+    return route.fulfill({json:refreshes===1?{...job,state:'uploading',chargerStatus:'Uploading'}:refreshes===2?{...job,state:'reported_uploaded',chargerStatus:'Uploaded'}:{...job,state:'received',bytes:1234}});
   });
   await page.goto('/app');
   await page.locator('#nav [data-page="sites"]').click();
@@ -1116,7 +1116,12 @@ test('only superadmin can request and download a received Lumina diagnosis',asyn
   await expect(page.getByRole('dialog')).toContainText('Noch kein Archiv empfangen');
   await expect(page.getByRole('link',{name:'Diagnosepaket herunterladen'})).toHaveCount(0);
   await page.getByRole('button',{name:'Status prüfen'}).click();
+  await expect(page.getByRole('dialog')).toContainText('Wallbox meldet: Upload läuft.');
+  await page.getByRole('button',{name:'Status prüfen'}).click();
+  await expect(page.getByRole('dialog')).toContainText('Wallbox meldet Uploaded, aber kein Archiv empfangen.');
+  await expect(page.getByRole('link',{name:'Diagnosepaket herunterladen'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Status prüfen'}).click();
   await expect(page.getByRole('dialog')).toContainText('1234 Bytes');
   await expect(page.getByRole('link',{name:'Diagnosepaket herunterladen'})).toHaveAttribute('href',/download=1$/);
-  expect(requests).toBe(1);expect(refreshes).toBe(1);
+  expect(requests).toBe(1);expect(refreshes).toBe(3);
 });
