@@ -81,7 +81,7 @@ export function createOcppBridge(pool,env=process.env){
   }
   async function connectorState(ctx,connectorId,update={}){
     const invalidates="EXCLUDED.status IS NOT NULL AND EXCLUDED.status<>'Charging' AND EXCLUDED.status IS DISTINCT FROM cv_ocpp_connector_live.status";
-    const newerPower="EXCLUDED.power_updated_at IS NOT NULL AND (cv_ocpp_connector_live.power_updated_at IS NULL OR EXCLUDED.power_updated_at>=cv_ocpp_connector_live.power_updated_at) AND (cv_ocpp_connector_live.status_changed_at IS NULL OR EXCLUDED.power_updated_at>=cv_ocpp_connector_live.status_changed_at)";
+    const newerPower="EXCLUDED.power_updated_at IS NOT NULL AND (cv_ocpp_connector_live.power_updated_at IS NULL OR EXCLUDED.power_updated_at>=cv_ocpp_connector_live.power_updated_at) AND (cv_ocpp_connector_live.status_changed_at IS NULL OR EXCLUDED.power_updated_at>=date_trunc('milliseconds',cv_ocpp_connector_live.status_changed_at))";
     await pool.query(
       'INSERT INTO cv_ocpp_connector_live(identity,tenant_id,station_id,connector_id,status,energy_wh,power_w,simulated,last_seen,power_updated_at,status_changed_at,error_code,error_info) '+
       'VALUES($1,$2,$3,$4,$5,$6,$7,$8,now(),$11::timestamptz,CASE WHEN $5::text IS NOT NULL THEN now() END,$9,$10) '+
