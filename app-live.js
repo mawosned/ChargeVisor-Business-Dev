@@ -834,7 +834,9 @@
             if(state.role!=='user')html+='<div class="point-actions"><button class="btn ghost small" data-access="'+esc(p.id)+'">Nutzer zuweisen</button></div>';
             if(state.role==='super')html+='<div class="point-actions"><button class="btn ghost small" data-edit-point="'+esc(p.id)+'">Umbenennen</button><button class="btn ghost small" data-toggle-point="'+esc(p.id)+'">'+(p.disabled?'Aktivieren':'Deaktivieren')+'</button>'+
               (station&&!station.isSimulator&&p.ocppId?'<button class="btn ghost small" data-charge-mode="'+esc(p.id)+'">Lademodus: '+(p.freechargeEnabled?'Freecharge':'RFID')+'</button>':'')+
-              (station&&!station.isSimulator&&p.ocppId?'<button type="button" class="btn ghost small" data-read-composite="'+esc(p.id)+'">OCPP-Ladeprofil prüfen</button>':'')+'</div>';
+              (station&&!station.isSimulator&&p.ocppId?'<button type="button" class="btn ghost small" data-read-composite="'+esc(p.id)+'">OCPP-Ladeprofil prüfen</button>':'')+
+              (!preview&&!liveUnavailable&&live?.connected&&station&&!station.isSimulator&&activeCharge(p)?.remote_paused?
+                '<button type="button" class="btn ghost small" data-ocpp-control="resume" data-point-id="'+esc(p.id)+'" aria-label="ChargeVisor-Pausenprofil aufheben">ChargeVisor-Pausenprofil aufheben</button>':'')+'</div>';
             if(station&&!station.isSimulator)html+='<div class="point-actions">'+
               (state.role==='super'?'<button class="btn ghost small" data-extend-station="'+esc(station.id)+'">Ladepunkte erweitern</button>':'')+
               (state.role!=='user'?controlButton(p,'reset','Ladestation neu starten','Ladestation neu starten',canReset()):'')+'</div>';
