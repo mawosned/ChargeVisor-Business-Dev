@@ -597,7 +597,8 @@
           const ready=job.state==='received',failed=job.state==='failed';
           modal('Lumina-Diagnosepaket',
             '<p role="status">'+esc(ready?'Diagnosepaket empfangen ('+job.bytes+' Bytes).':failed?job.error:
-              job.state==='uploading'?'Upload läuft.':'Diagnose angefordert. Noch kein Archiv empfangen.')+'</p>'+
+              job.state==='uploading'?'Wallbox meldet: Upload läuft.':job.state==='reported_uploaded'?'Wallbox meldet Uploaded, aber kein Archiv empfangen.':'Diagnose angefordert. Noch kein Archiv empfangen.')+'</p>'+
+            (job.receiverError?'<p class="inline-help">'+esc('Empfangsfehler: '+job.receiverError)+'</p>':'')+
             '<p class="inline-help">Verfügbar bis '+esc(new Date(job.expiresAt).toLocaleTimeString('de-DE'))+'. Nicht im öffentlichen Repository oder ungeschützt weitergeben.</p>'+
             '<div class="modal-actions"><button type="button" class="btn ghost" data-close-modal>Schließen</button>'+
             (ready?'<a class="btn" href="'+esc(path+'&download=1')+'">Diagnosepaket herunterladen</a>':
