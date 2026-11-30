@@ -47,9 +47,13 @@ export function createDiagnosticInbox({pool,bridge,origin,clock=Date.now}){
       if(params.get('download')==='1'){
         if(!job.data)return send(res,409,{error:'Noch kein Diagnosepaket empfangen'});
         // Copy before zeroing because the HTTP response owns the buffer until flushed.
+        if(job.downloading)return send(res,409,{error:'Download läuft bereits'});
+        job.downloading=true;
         const data=Buffer.from(job.data);
+        const release=()=>{data.fill(0);job.downloading=false;};
+        res.once?.('close',release);
         res.writeHead(200,{'Content-Type':'application/gzip','Content-Disposition':'attachment; filename="lumina-diagnostics.tar.gz"','Content-Length':data.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
-        res.end(data,()=>data.fill(0));return;
+        res.end(data,release);return;
       }
       return send(res,200,describe(job));
     }
