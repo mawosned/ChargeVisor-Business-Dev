@@ -254,8 +254,8 @@ export function createPhysicalOcpp(pool,env){
       UPDATE cv_ocpp_transactions SET meter_stop_wh=$4,stopped_at=$5,stop_reason=$6,
         signed_meter=CASE WHEN $7 THEN true ELSE signed_meter END
       WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND NOT simulated AND stopped_at IS NULL AND started_at<=$5
-      RETURNING id`,[...args,stopReasons.has(payload.reason)?payload.reason:null,hasSignedEnergy(payload.transactionData)]);
-    if(result.rowCount)return {};
+      RETURNING id,connector_id`,[...args,stopReasons.has(payload.reason)?payload.reason:null,hasSignedEnergy(payload.transactionData)]);
+    if(result.rowCount)return {connectorId:result.rows[0]?.connector_id};
     const previous=await pool.query(`
       SELECT id FROM cv_ocpp_transactions
       WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND NOT simulated AND meter_stop_wh=$4 AND stopped_at=$5`,args);
