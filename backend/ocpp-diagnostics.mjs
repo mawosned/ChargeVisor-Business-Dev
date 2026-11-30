@@ -14,7 +14,22 @@ export function createDiagnosticInbox({pool,bridge,origin,clock=Date.now}){
   function remove(job){jobs.delete(job.id);tokens.delete(job.tokenHash);if(job.data){job.data.fill(0);job.data=null;}}
   function sweep(){for(const job of jobs.values())if(job.expires<=clock())remove(job);}
   const timer=setInterval(sweep,30000);timer.unref?.();
-  function describe(job){return {id:job.id,state:job.data?'received':job.error?'failed':job.uploading?'uploading':'awaiting_upload',error:job.error||null,bytes:job.data?.length||0,expiresAt:new Date(job.expires).toISOString()};}
+  function describe(job){return {id:job.id,state:job.data?'received':job.error?'failed':job.uploading||job.chargerStatus==='Uploading'?'uploading':job.chargerStatus==='Uploaded'?'reported_uploaded':'awaiting_upload',
+    chargerStatus:job.chargerStatus||null,error:job.error||null,receiverError:job.receiverError||null,bytes:job.data?.length||0,expiresAt:new Date(job.expires).toISOString()};}
+  // OCPP 1.6 status notifications do not contain a job ID. Correlate only
+  // with the single outstanding request on this exact station/tenant.
+  // Never treat a charger-reported Uploaded as proof of archive receipt.
+  async function refreshStatus(job){
+    const {rows:[row]}=await pool.query(
+      "SELECT payload->>'status' AS status FROM cv_ocpp_events WHERE tenant_id=$1 AND identity=$2 AND NOT simulated AND action='DiagnosticsStatusNotification' AND created_at >= $3::timestamptz AND payload->>'status' IN ('Uploading','Uploaded','UploadFailed') ORDER BY id DESC LIMIT 1",
+      [job.tenantId,job.identity,job.requestedAt]);
+    if(!row||jobs.get(job.id)!==job)return;
+    job.chargerStatus=row.status;
+    if(row.status==='UploadFailed'&&!job.data){
+      job.error='UploadFailed: Die Wallbox meldet, dass die Diagnoseübertragung fehlgeschlagen ist.';
+      tokens.delete(job.tokenHash);
+    }
+  }
   async function upload(req,res,path){
     sweep();
     const m=/^\/api\/ocpp\/diagnostic-upload\/([a-f0-9]{64})(?:\/[A-Za-z0-9._-]{1,128})?\/?$/.exec(path);
@@ -22,20 +37,25 @@ export function createDiagnosticInbox({pool,bridge,origin,clock=Date.now}){
     const job=jobs.get(tokens.get(digest(m[1])));
     if(!job||job.uploading||job.data||job.error)return send(res,404,{error:'Upload nicht verfügbar'});
     const length=req.headers['content-length'];
-    if(length!==undefined&&(!/^\d+$/.test(length)||Number(length)>maxBytes||Number(length)<2))
+    if(length!==undefined&&(!/^\d+$/.test(length)||Number(length)>maxBytes||Number(length)<2)){
+      job.receiverError='Archivgröße nicht zulässig (max. 8 MiB)';
       return send(res,413,{error:'Datei zu groß oder ungültig'});
-    if(/^multipart\//i.test(String(req.headers['content-type']||'')))return send(res,415,{error:'Nur direkter Archiv-Upload unterstützt'});
+    }
+    if(/^multipart\//i.test(String(req.headers['content-type']||''))){
+      job.receiverError='Multipart-Upload nicht unterstützt';
+      return send(res,415,{error:'Nur direkter Archiv-Upload unterstützt'});
+    }
     job.uploading=true;
     const chunks=[];let size=0;
     const deadline=setTimeout(()=>req.destroy(),60000);deadline.unref?.();
     try{
-      for await(const chunk of req){size+=chunk.length;if(size>maxBytes){req.destroy();return;}chunks.push(chunk);}
+      for await(const chunk of req){size+=chunk.length;if(size>maxBytes){job.receiverError='Archiv größer als 8 MiB';req.destroy();return;}chunks.push(chunk);}
       if(job.expires<=clock()||jobs.get(job.id)!==job||job.error)return send(res,410,{error:'Upload abgelaufen'});
       const data=Buffer.concat(chunks,size);
       // Enelion documents .tar.gz. Never unpack untrusted archives on server.
-      if(data.length<18||data[0]!==0x1f||data[1]!==0x8b||data[2]!==8){data.fill(0);return send(res,415,{error:'Kein gzip-Diagnosearchiv'});}
-      job.data=data;tokens.delete(job.tokenHash);send(res,201,{received:true});
-    }catch{if(!res.destroyed&&!res.headersSent)send(res,400,{error:'Upload abgebrochen'});}
+      if(data.length<18||data[0]!==0x1f||data[1]!==0x8b||data[2]!==8){job.receiverError='Empfangene Datei ist kein gzip-Archiv';data.fill(0);return send(res,415,{error:'Kein gzip-Diagnosearchiv'});}
+      job.data=data;job.receiverError=null;tokens.delete(job.tokenHash);send(res,201,{received:true});
+    }catch{job.receiverError='HTTPS-Upload abgebrochen';if(!res.destroyed&&!res.headersSent)send(res,400,{error:'Upload abgebrochen'});}
     finally{clearTimeout(deadline);job.uploading=false;for(const chunk of chunks)chunk.fill(0);}
   }
   async function handle(req,res,actor,params){
@@ -55,6 +75,7 @@ export function createDiagnosticInbox({pool,bridge,origin,clock=Date.now}){
         res.writeHead(200,{'Content-Type':'application/gzip','Content-Disposition':'attachment; filename="lumina-diagnostics.tar.gz"','Content-Length':data.length,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
         res.end(data,release);return;
       }
+      await refreshStatus(job);
       return send(res,200,describe(job));
     }
     if(req.method!=='POST')return send(res,405,{error:'Methode nicht unterstützt'});
@@ -70,10 +91,10 @@ export function createDiagnosticInbox({pool,bridge,origin,clock=Date.now}){
     if(!station)return send(res,404,{error:'Verbundene Lumina nicht gefunden'});
     sweep();
     const existing=[...jobs.values()].find(j=>j.identity===station.identity);
-    if(existing)return send(res,200,describe(existing));
+    if(existing){await refreshStatus(existing);return send(res,200,describe(existing));}
     if(jobs.size>=maxJobs)return send(res,429,{error:'Diagnosekapazität belegt'});
     const token=randomBytes(32).toString('hex');
-    const job={id:randomUUID(),tokenHash:digest(token),tenantId,identity:station.identity,expires:clock()+ttl,data:null,uploading:false,error:null};
+    const job={id:randomUUID(),tokenHash:digest(token),tenantId,identity:station.identity,expires:clock()+ttl,requestedAt:new Date(clock()).toISOString(),data:null,uploading:false,error:null,chargerStatus:null,receiverError:null};
     jobs.set(job.id,job);tokens.set(job.tokenHash,job.id);
     // Fixed trusted origin; no client-supplied destination or OCPP action.
     let outcome;
