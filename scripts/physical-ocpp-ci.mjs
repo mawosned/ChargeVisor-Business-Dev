@@ -510,6 +510,58 @@ try{
   assert.equal(Number((await pool.query('SELECT meter_stop_wh FROM cv_ocpp_transactions WHERE id=$1',[finalTx])).rows[0].meter_stop_wh),4250);
   await post(control,superadmin,{tenantId:tenant.id,pointId:connector,command:'resume'},409);
   console.log('PASS owned profile cleanup after confirmed Stop, retry after Rejected and no accidental new start');
+  // Real production OCPP bridge and HTTPS-only diagnostics API in a disposable local harness.
+  const {createServer}=await import('node:http');
+  const {gzipSync}=await import('node:zlib');
+  const {createOcppApi,createOcppBridge}=await import('../backend/ocpp.mjs');
+  const diagnosticStation=await post('/api/structure/stations',superadmin,{tenantId:tenant.id,siteId:site.id,
+    name:'Diagnostic test Lumina',topology:'individual',pointSpecs:[{name:'Diagnostic point'}],isSimulator:false});
+  const diagnosticCredentials=diagnosticStation.credentials[0];
+  const diagnosticPoint=diagnosticStation.points[0].id;
+  const diagnosticBridge=createOcppBridge(pool);
+  const diagnosticOrigin='https://diagnostics.example.test';
+  const diagnosticsApi=createOcppApi({pool,bridge:diagnosticBridge,port:0,env:{CV_PUBLIC_URL:diagnosticOrigin},
+    getActor:async req=>req.headers['x-test-role']?{role:req.headers['x-test-role'],tenant_id:tenant.id}:null});
+  const localServer=createServer((req,res)=>diagnosticsApi(req,res,new URL(req.url,'http://localhost').pathname));
+  localServer.on('upgrade',(req,socket,head)=>diagnosticBridge.upgrade(req,socket,head));
+  await new Promise(resolve=>localServer.listen(0,'127.0.0.1',resolve));
+  let diagnosticSocket;
+  try{
+    const localBase='http://127.0.0.1:'+localServer.address().port;
+    diagnosticSocket=new WebSocket(localBase.replace('http:','ws:')+'/ocpp/'+diagnosticCredentials.identity,['ocpp1.6'],
+      {headers:{Authorization:'Basic '+Buffer.from(diagnosticCredentials.identity+':'+diagnosticCredentials.password).toString('base64')}});
+    await once(diagnosticSocket,'open',{signal:AbortSignal.timeout(5000)});
+    await call(diagnosticSocket,'BootNotification',{chargePointVendor:'Enelion',chargePointModel:'Lumina',firmwareVersion:'test'});
+    await call(diagnosticSocket,'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+    const input={tenantId:tenant.id,pointId:diagnosticPoint};
+    const startDiagnostics=role=>fetch(localBase+'/api/ocpp/diagnostics',{method:'POST',
+      headers:{'X-Test-Role':role,'Content-Type':'application/json',Origin:diagnosticOrigin},body:JSON.stringify(input)});
+    assert.equal((await startDiagnostics('admin')).status,403);
+    const commandFrame=once(diagnosticSocket,'message',{signal:AbortSignal.timeout(5000)});
+    const startJob=startDiagnostics('superadmin');
+    const [frameBuffer]=await commandFrame;
+    const frame=JSON.parse(frameBuffer);
+    assert.equal(frame[0],2);assert.equal(frame[2],'GetDiagnostics');
+    assert.equal(new URL(frame[3].location).origin,diagnosticOrigin);
+    diagnosticSocket.send(JSON.stringify([3,frame[1],{fileName:'synthetic.tar.gz'}]));
+    const started=await startJob;
+    assert.equal(started.status,200);const job=await started.json();
+    assert.equal(job.state,'awaiting_upload');
+    const file=gzipSync('synthetic diagnostic only');
+    const uploadPath=new URL(frame[3].location).pathname+'synthetic.tar.gz';
+    assert.equal((await fetch(localBase+uploadPath,{method:'PUT',body:file})).status,201);
+    const downloadPath='/api/ocpp/diagnostics?'+new URLSearchParams({tenantId:tenant.id,id:job.id,download:'1'});
+    assert.equal((await fetch(localBase+downloadPath)).status,401);
+    assert.equal((await fetch(localBase+downloadPath,{headers:{'X-Test-Role':'admin'}})).status,403);
+    const download=await fetch(localBase+downloadPath,{headers:{'X-Test-Role':'superadmin'}});
+    assert.equal(download.status,200);assert.deepEqual(Buffer.from(await download.arrayBuffer()),file);
+    assert.equal((await fetch(localBase+uploadPath,{method:'PUT',body:file})).status,404);
+    console.log('PASS real scoped GetDiagnostics OCPP request and private single-use archive upload/download');
+  }finally{
+    diagnosticSocket?.terminate();
+    localServer.closeAllConnections();
+    await new Promise(resolve=>localServer.close(resolve));
+  }
   await request('/api/tenants/'+tenant.id,{method:'PATCH',cookie:superadmin,body:{status:'suspended'}});
   await request('/api/users',{cookie:admin.cookie,status:401});
   console.log('Verified two physical connectors: scoped RFID, reconnect, signed meter metadata, tariff snapshot, complete paginated exports and tenant suspension.');
