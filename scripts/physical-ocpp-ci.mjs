@@ -428,9 +428,69 @@ try{
   assert.ok(complete.rows[0].stopped_at);
   console.log('PASS physical power loss: open transaction unbilled after abrupt disconnect, '+
     'then closed with actual PowerLoss StopTransaction on reconnect');
+
+  // Additional V1 acceptance on disposable CI only. No production connection.
+  // Two masters using identical connector numbers must not share telemetry,
+  // transaction IDs or session state. Two simultaneous real WebSockets.
+  const masters=await Promise.all(['A','B'].map(name=>post('/api/structure/stations',superadmin,{
+    tenantId:tenant.id,siteId:site.id,name:'CI Master '+name,topology:'shared',
+    pointSpecs:[{name:'Point 1'},{name:'Point 2'}],isSimulator:true
+  })));
+  const clients=await Promise.all(masters.map(m=>connect(m.credentials[0])));
+  for(const client of clients){
+    assert.equal((await call(client,'BootNotification',{chargePointVendor:'CI',chargePointModel:'Independent Master'}))[2].status,'Accepted');
+    await call(client,'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+    await call(client,'StatusNotification',{connectorId:2,status:'Available',errorCode:'NoError'});
+  }
+  const started=await Promise.all(clients.map(async (client,i)=>{
+    const tx=(await call(client,'StartTransaction',{connectorId:1,idTag:'CV-SIM-TEST',meterStart:1000+i*1000,timestamp:new Date().toISOString()}))[2];
+    assert.ok(tx.transactionId>0);
+    await call(client,'StatusNotification',{connectorId:1,status:'Charging',errorCode:'NoError'});
+    await call(client,'MeterValues',sample(1,new Date().toISOString(),3000+i*1000,tx.transactionId));
+    return tx.transactionId;
+  }));
+  assert.notEqual(started[0],started[1]);
+  const masterIds=masters.map(m=>m.credentials[0].identity);
+  const data=await pool.query('SELECT identity,power_w,status FROM cv_ocpp_connector_live WHERE identity=ANY($1::text[]) AND connector_id=1',[masterIds]);
+  for(let i=0;i<2;i++){
+    const row=data.rows.find(x=>x.identity===masterIds[i]);
+    assert.equal(Number(row.power_w),3000+i*1000);assert.equal(row.status,'Charging');
+  }
+  // Stop only the first master. The other must keep its live transaction.
+  assert.equal((await call(clients[0],'StopTransaction',{transactionId:started[0],meterStop:1100,timestamp:new Date().toISOString()}))[0],3);
+  const openMasters=await pool.query('SELECT id,identity FROM cv_ocpp_transactions WHERE identity=ANY($1::text[]) AND stopped_at IS NULL',[masterIds]);
+  assert.deepEqual(openMasters.rows.map(x=>Number(x.id)),[started[1]]);
+  assert.equal((await call(clients[1],'StopTransaction',{transactionId:started[1],meterStop:2100,timestamp:new Date().toISOString()}))[0],3);
+  await call(clients[0],'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+  await call(clients[1],'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+  console.log('PASS two independent OCPP masters with simultaneous transactions, same connector numbers and isolated stop');
+
+  // Probe reconnect without a fresh connector report. A status from the old
+  // socket must not be treated as a fresh confirmation after reconnect.
+  await call(recovered,'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+  await call(recovered,'StatusNotification',{connectorId:2,status:'Available',errorCode:'NoError'});
+  const closedAgain=once(recovered,'close');recovered.terminate();await closedAgain;
+  for(let tries=0;tries<40;tries++){
+    if(!(await pool.query('SELECT connected FROM cv_ocpp_live WHERE identity=$1',[credentials.identity])).rows[0]?.connected)break;
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  const reconnected=await connect(credentials);
+  await call(reconnected,'BootNotification',{chargePointVendor:'CI',chargePointModel:'Reconnect probe'});
+  const stale=(await request('/api/ocpp/live',{cookie:admin.cookie})).data;
+  const master=stale.live.find(x=>x.identity===credentials.identity);
+  const prior=stale.connectors.filter(x=>x.identity===credentials.identity&&x.status);
+  assert.equal(master.connected,true);
+  console.log('RECONNECT PROBE: master online, previous connector statuses before fresh report='+prior.length);
+  await call(reconnected,'StatusNotification',{connectorId:1,status:'Available',errorCode:'NoError'});
+  const partial=(await request('/api/ocpp/live',{cookie:admin.cookie})).data.connectors.filter(x=>x.identity===credentials.identity&&x.status);
+  console.log('RECONNECT PROBE: connector statuses after only connector 1 reports='+partial.length);
+  // Intentionally record a failing acceptance requirement rather than changing
+  // production logic. Complete all remaining cleanup/checks before asserting.
+  const reconnectConfirmedCorrectly=prior.length===0&&partial.length===1;
   await request('/api/tenants/'+tenant.id,{method:'PATCH',cookie:superadmin,body:{status:'suspended'}});
   await request('/api/users',{cookie:admin.cookie,status:401});
   console.log('Verified two physical connectors: scoped RFID, reconnect, signed meter metadata, tariff snapshot, complete paginated exports and tenant suspension.');
+  assert.ok(reconnectConfirmedCorrectly,'V1 acceptance: old connector statuses must not imply confirmed online after a new master connection');
 }finally{
   for(const socket of sockets)socket.terminate();
   await pool.end();
