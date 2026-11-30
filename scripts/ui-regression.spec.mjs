@@ -380,6 +380,9 @@ test('Reference layout renders actual states and retains the pause, resume and c
   await page.route('**/api/ocpp/live?**',route=>{
     const rows=connectors.map(c=>({...c}));
     if(fault)Object.assign(rows[2],{status:'Faulted',error_code:'ConnectorLockFailure',status_changed_at:'2026-11-22T10:42:00Z'});
+    // Inject invalid stale power on idle points without modifying layout.
+    if(rows[2].status==='Available')Object.assign(rows[2],{power_w:11040,power_updated_at:null});
+    if(rows[3].status==='Available')Object.assign(rows[3],{power_w:11040,power_updated_at:recent});
     if(plugged)Object.assign(rows[2],{status:'Preparing'});
     if(paused)Object.assign(rows[0],{status:'SuspendedEVSE',power_w:0});
     return route.fulfill({json:{live,connectors:rows,transactions:points.slice(0,2).map((p,i)=>({
