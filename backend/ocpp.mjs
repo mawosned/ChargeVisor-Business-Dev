@@ -118,7 +118,7 @@ export function createOcppBridge(pool,env=process.env){
       [ctx.identity,ctx.tenantId,action,JSON.stringify(data),ctx.simulated]);
   }
   async function rememberPauseProfile(ctx,id,connector){
-    await pool.query(`INSERT INTO cv_ocpp_owned_pause_profiles(transaction_id,identity,tenant_id,connector_id)
+    return pool.query(`INSERT INTO cv_ocpp_owned_pause_profiles(transaction_id,identity,tenant_id,connector_id)
       SELECT id,identity,tenant_id,connector_id FROM cv_ocpp_transactions
       WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4 AND NOT simulated
       ON CONFLICT(transaction_id) DO NOTHING`,[id,ctx.identity,ctx.tenantId,connector]);
@@ -135,21 +135,21 @@ export function createOcppBridge(pool,env=process.env){
     return status;
   }
   async function cleanupEndedPause(ctx){
-    if(ctx.simulated||active.get(ctx.identity)!==ctx||ctx.ws.readyState!==WebSocket.OPEN||
-       ctx.pendingCommand||ctx.controlling||ctx.configuringFreecharge||ctx.advancedInProgress||ctx.firmwareInProgress)return;
+    const busy=()=>ctx.simulated||active.get(ctx.identity)!==ctx||ctx.ws.readyState!==WebSocket.OPEN||
+       ctx.pendingCommand||ctx.controlling||ctx.configuringFreecharge||ctx.advancedInProgress||ctx.firmwareInProgress;
+    if(busy())return;
+    // Do not block a normal user command while checking an empty cleanup queue.
+    const {rows:[profile]}=await pool.query(`SELECT q.transaction_id,q.connector_id
+      FROM cv_ocpp_owned_pause_profiles q JOIN cv_ocpp_transactions t ON t.id=q.transaction_id
+        AND t.identity=q.identity AND t.tenant_id=q.tenant_id AND t.connector_id=q.connector_id
+      WHERE q.identity=$1 AND q.tenant_id=$2 AND t.stopped_at IS NOT NULL AND NOT t.simulated
+      ORDER BY q.created_at LIMIT 1`,[ctx.identity,ctx.tenantId]);
+    if(!profile||busy())return;
+    const id=Number(profile.transaction_id);
+    if(!Number.isSafeInteger(id)||id<1||id>2147483647)return;
     ctx.advancedInProgress=true;
-    try{
-      const {rows:[profile]}=await pool.query(`SELECT q.transaction_id,q.connector_id
-        FROM cv_ocpp_owned_pause_profiles q JOIN cv_ocpp_transactions t ON t.id=q.transaction_id
-          AND t.identity=q.identity AND t.tenant_id=q.tenant_id AND t.connector_id=q.connector_id
-        WHERE q.identity=$1 AND q.tenant_id=$2 AND t.stopped_at IS NOT NULL AND NOT t.simulated
-        ORDER BY q.created_at LIMIT 1`,[ctx.identity,ctx.tenantId]);
-      if(profile){
-        const id=Number(profile.transaction_id);
-        if(Number.isSafeInteger(id)&&id>0&&id<=2147483647)
-          await clearOwnedPause(ctx,id,profile.connector_id);
-      }
-    }finally{ctx.advancedInProgress=false;}
+    try{await clearOwnedPause(ctx,id,profile.connector_id);}
+    finally{ctx.advancedInProgress=false;}
   }
   function scheduleEndedPauseCleanup(ctx){
     void cleanupEndedPause(ctx).catch(e=>console.error('OCPP pause cleanup:',e.code||e.message));
@@ -443,7 +443,7 @@ export function createOcppBridge(pool,env=process.env){
         [point.tenant_id,point.ocpp_identity,connector]);
       if(actor.role==='user'&&tx&&tx.user_id!==actor.id)return {code:403,error:'Dieser Ladevorgang gehört einem anderen Nutzer'};
       const id=Number(tx?.id);
-      let action,payload,paused;
+      let action,payload,paused,newPauseRecord=false;
       if(command==='reset'){
         const busy=await pool.query('SELECT 1 FROM cv_ocpp_transactions WHERE identity=$1 AND NOT simulated AND stopped_at IS NULL LIMIT 1',[ctx.identity]);
         if(busy.rowCount)return {code:409,error:'Vor dem Neustart alle Ladevorgänge beenden'};
@@ -464,7 +464,7 @@ export function createOcppBridge(pool,env=process.env){
       }else if(command==='stop'){
         [action,payload]=['RemoteStopTransaction',{transactionId:id}];
       }else if(command==='pause'&&tx){
-        await rememberPauseProfile(ctx,id,connector);
+        newPauseRecord=(await rememberPauseProfile(ctx,id,connector)).rowCount>0;
         [action,payload]=['SetChargingProfile',{connectorId:connector,csChargingProfiles:{
           chargingProfileId:id,transactionId:id,stackLevel:0,chargingProfilePurpose:'TxProfile',
           chargingProfileKind:'Relative',chargingSchedule:{chargingRateUnit:'A',chargingSchedulePeriod:[{startPeriod:0,limit:0}]}
@@ -476,6 +476,8 @@ export function createOcppBridge(pool,env=process.env){
       }else return {code:409,error:'Der aktuelle Ladezustand erlaubt diesen Befehl nicht'};
       const status=action==='ClearChargingProfile'?await clearOwnedPause(ctx,id,connector):await sendCommand(ctx,action,payload);
       if(status!=='Accepted'&&!(action==='ClearChargingProfile'&&status==='Unknown')){
+        if(action==='SetChargingProfile'&&newPauseRecord&&!tx.remote_paused&&['Rejected','NotSupported'].includes(status))
+          await pool.query('DELETE FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4',[id,ctx.identity,ctx.tenantId,connector]);
         if(action==='RemoteStartTransaction')ctx.remoteStart=null;
         return {code:409,error:status==='Timeout'?'Die Wallbox antwortet nicht':'Die Wallbox hat den Befehl nicht bestätigt ('+status+')'};
       }
