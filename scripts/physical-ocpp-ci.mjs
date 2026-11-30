@@ -314,6 +314,38 @@ try{
       {value:String(value),measurand:'Power.Active.Import',unit:'W'}
     ]}]});
   assert.equal((await call(resumed,'MeterValues',sample(1,powerAt,11040,tx)))[0],3);
+  // Real OCPP CALLERROR from a Lumina-like charger: no schedule support.
+  // The fallback must read only configuration and meter evidence, never write.
+  const currentMeter={connectorId:1,transactionId:tx,meterValue:[{timestamp:new Date().toISOString(),sampledValue:[
+    {measurand:'Current.Offered',value:'6',unit:'A'},
+    {measurand:'Current.Import',value:'5.9',unit:'A',phase:'L1'},
+    {measurand:'Power.Active.Import',value:'1320',unit:'W'}
+  ]}]};
+  assert.equal((await call(resumed,'MeterValues',currentMeter))[0],3);
+  const diag=post('/api/ocpp/composite-schedule',superadmin,{tenantId:tenant.id,pointId:connector},200);
+  let [incoming]=await once(resumed,'message',{signal:AbortSignal.timeout(5000)});
+  let [kind,msgId,action,payload]=JSON.parse(incoming);
+  assert.equal(kind,2);assert.equal(action,'GetCompositeSchedule');
+  assert.equal(payload.connectorId,1);
+  const next=once(resumed,'message',{signal:AbortSignal.timeout(5000)});
+  resumed.send(JSON.stringify([4,msgId,'NotSupported','Unsupported',{}]));
+  [incoming]=await next;
+  [kind,msgId,action,payload]=JSON.parse(incoming);
+  assert.equal(kind,2);assert.equal(action,'GetConfiguration');
+  assert.ok(payload.key.includes('MeterValuesSampledData'));assert.ok(!payload.key.includes('AuthorizationKey'));
+  resumed.send(JSON.stringify([3,msgId,{configurationKey:[
+    {key:'MeterValuesSampledData',value:'Current.Offered,Current.Import',readonly:false},
+    {key:'AuthorizationKey',value:'test secret ignored',readonly:false}
+  ]}]));
+  const diagnosis=(await diag).diagnostic;
+  assert.equal(diagnosis.status,'NotSupported');
+  assert.equal(diagnosis.reported,false);
+  assert.equal(diagnosis.current.offeredA,6);
+  assert.equal(diagnosis.current.importedA.L1,5.9);
+  assert.equal(diagnosis.configuration.length,1);
+  console.log('PASS unsupported composite fallback uses real OCPP read-only config and reported current');
+  // Restore existing regression fixture, no weakening of its assertions.
+  assert.equal((await call(resumed,'MeterValues',sample(1,new Date().toISOString(),11040,tx)))[0],3);
   const readPower=async n=>(await pool.query('SELECT power_w,power_updated_at FROM cv_ocpp_connector_live WHERE identity=$1 AND connector_id=$2',[credentials.identity,n])).rows[0];
   assert.equal(Number((await readPower(1)).power_w),11040);
   assert.ok((await readPower(1)).power_updated_at);
