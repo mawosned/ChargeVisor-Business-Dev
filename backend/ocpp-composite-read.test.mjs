@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {summarizeCompositeSchedule} from './ocpp-composite-read.mjs';
+import {summarizeCompositeSchedule,currentSample,diagnosticConfig} from './ocpp-composite-read.mjs';
 import {createOcppApi} from './ocpp.mjs';
 import {readFileSync} from 'node:fs';
 
@@ -106,4 +106,26 @@ test('Diagnostic OCPP path never calls SetChargingProfile, ClearChargingProfile 
   assert.doesNotMatch(section,/SetChargingProfile|ClearChargingProfile|UPDATE |INSERT |DELETE /);
   assert.match(code,/\['Preparing','SuspendedEV','SuspendedEVSE','Finishing'\]/);
   assert.match(code,/command==='pause'&&tx/);
+});
+
+test('Current diagnosis separates offered amps from imported phases and does not invent missing values',()=>{
+  const now=Date.parse('2026-11-30T17:00:00Z');
+  const row={timestamp:new Date(now).toISOString(),sampledValue:[
+    {measurand:'Current.Offered',value:'16',unit:'A'},
+    {measurand:'Current.Import',phase:'L1',value:'6',unit:'A'},
+    {measurand:'Current.Import',phase:'L2',value:'0',unit:'A'},
+    {measurand:'Current.Import',phase:'L3',value:'-3',unit:'A'},
+    {measurand:'Current.Import',phase:'L3',value:'900',unit:'W'}]};
+  assert.deepEqual(currentSample(row,now),{sampleMs:now,offeredA:16,importedA:{L1:6,L2:0}});
+  assert.equal(currentSample(row,now+121000),null);
+  assert.equal(currentSample({timestamp:row.timestamp,sampledValue:[]},now),null);
+  assert.equal(currentSample({...row,sampledValue:[row.sampledValue[1]]},now).offeredA,null);
+});
+test('Diagnostic configuration is allowlisted and never returns arbitrary secrets',()=>{
+  assert.deepEqual(diagnosticConfig({configurationKey:[
+    {key:'MeterValuesSampledData',value:'Current.Import,Current.Offered'},
+    {key:'AuthorizationKey',value:'not for disclosure'},
+    {key:'EnelionFreeChargeOcppIdtag',value:'not needed'}]}),
+    [{key:'MeterValuesSampledData',value:'Current.Import,Current.Offered'}]);
+  assert.deepEqual(diagnosticConfig(null),[]);
 });
