@@ -486,7 +486,18 @@ try{
   console.log('RECONNECT PROBE: connector statuses after only connector 1 reports='+partial.length);
   // Intentionally record a failing acceptance requirement rather than changing
   // production logic. Complete all remaining cleanup/checks before asserting.
+  // Neither a master heartbeat nor a meter sample for connector 2 confirms its status.
+  await call(reconnected,'Heartbeat',{});
+  await call(reconnected,'MeterValues',sample(2,new Date().toISOString(),4000));
+  const stillPartial=(await request('/api/ocpp/live',{cookie:admin.cookie})).data.connectors.filter(x=>x.identity===credentials.identity&&x.status);
+  assert.equal(stillPartial.length,1);
+  // A fresh repeat of the previous status must confirm the second connector
+  // without manufacturing a new status-change time.
+  await call(reconnected,'StatusNotification',{connectorId:2,status:'Available',errorCode:'NoError'});
+  const allFresh=(await request('/api/ocpp/live',{cookie:admin.cookie})).data.connectors.filter(x=>x.identity===credentials.identity&&x.status);
+  assert.equal(allFresh.length,2);
   const reconnectConfirmedCorrectly=prior.length===0&&partial.length===1;
+  if(reconnectConfirmedCorrectly)console.log('PASS reconnect confirmation waits for each connector, heartbeat and meter alone do not confirm');
   await request('/api/tenants/'+tenant.id,{method:'PATCH',cookie:superadmin,body:{status:'suspended'}});
   await request('/api/users',{cookie:admin.cookie,status:401});
   console.log('Verified two physical connectors: scoped RFID, reconnect, signed meter metadata, tariff snapshot, complete paginated exports and tenant suspension.');
