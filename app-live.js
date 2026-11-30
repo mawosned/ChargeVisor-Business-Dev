@@ -16,10 +16,15 @@
   function measuredPower(point){
     const live=exactConnector(point);
     if(point.disabled||!liveForPoint(point)?.connected||!live?.status)return null;
-    const age=Date.now()-Date.parse(live.power_updated_at);
+    // A confirmed idle connector contributes no charging power, even when
+    // the last reported meter value was positive. Do not infer zero offline.
+    if(live.status==='Available'&&!activeCharge(point))return 0;
+    const measuredAt=Date.parse(live.power_updated_at),changedAt=Date.parse(live.status_changed_at);
+    const age=Date.now()-measuredAt;
     const watts=Number(live.power_w);
-    if(live.power_w!=null&&Number.isFinite(age)&&age>=0&&age<=120000&&Number.isFinite(watts))return watts/1000;
-    return ['Available','Preparing','Finishing'].includes(live.status)?0:null;
+    if(live.power_w!=null&&Number.isFinite(age)&&age>=0&&age<=120000&&Number.isFinite(watts)&&watts>=0&&
+       (!Number.isFinite(changedAt)||measuredAt>=changedAt))return watts/1000;
+    return ['Available','Preparing','Finishing'].includes(live.status)&&!activeCharge(point)?0:null;
   }
   const kw=n=>Number(n).toLocaleString(locale(),{maximumFractionDigits:2})+' kW';
   function powerSummary(points){
