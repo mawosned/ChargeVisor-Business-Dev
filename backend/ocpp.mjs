@@ -142,7 +142,7 @@ export function createOcppBridge(pool,env=process.env){
       case 'MeterValues': {
         const connectorId=Number(p.connectorId);
         if(!Number.isInteger(connectorId)||connectorId<0||connectorId>128){fail('PropertyConstraintViolation','Ungültiger Connector');return;}
-        let energyWh=null,powerW=null,livePowerW=null,powerAt=null;
+        let energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null;
         for(const row of (Array.isArray(p.meterValue)?p.meterValue:[]).slice(-3)){
           let reportedPower=null;
           const phasePower=new Map();
@@ -168,6 +168,8 @@ export function createOcppBridge(pool,env=process.env){
             powerW=rowPower; // preserve the existing raw event representation
             const stamp=typeof row?.timestamp==='string'?Date.parse(row.timestamp):NaN;
             const received=Date.now();
+            // Add measurement time for charting; retain raw power and energy.
+            powerSampleMs=Number.isFinite(stamp)&&stamp>=946684800000&&stamp<=received+30000?Math.min(stamp,received):null;
             // Delayed or malformed readings are still recorded, but cannot
             // resurrect the current power of a finished session.
             if(Number.isFinite(stamp)&&stamp>=received-120000&&stamp<=received+30000){
@@ -182,7 +184,7 @@ export function createOcppBridge(pool,env=process.env){
         // Only connector 0 may supply an explicit station-level reading.
         await state(ctx,{action:c.action,energyWh,powerW:connectorId===0?livePowerW:null});
         if(connectorId>0)await connectorState(ctx,connectorId,{energyWh,powerW:livePowerW,powerAt});
-        await event(ctx,c.action,{connectorId,energyWh,powerW});
+        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs});
         reply({});return;
       }
       case 'Authorize': {
@@ -225,7 +227,7 @@ export function createOcppBridge(pool,env=process.env){
           if(result.error){fail('PropertyConstraintViolation',result.error);return;}
           if(!result.replayed){
             await invalidateStoppedPower(ctx,result.connectorId);
-            await event(ctx,c.action,{transactionId:p.transactionId,meterStop:p.meterStop});
+            await event(ctx,c.action,{transactionId:p.transactionId,meterStop:p.meterStop,connectorId:result.connectorId,stoppedSampleMs:Math.min(Date.parse(p.timestamp),Date.now())});
           }
           reply({});return;
         }
@@ -239,7 +241,7 @@ export function createOcppBridge(pool,env=process.env){
           [meterStop,id,ctx.identity,ctx.tenantId]);
         if(closed.rowCount){
           await invalidateStoppedPower(ctx,closed.rows[0]?.connector_id);
-          await event(ctx,c.action,{transactionId:id,meterStop});
+          await event(ctx,c.action,{transactionId:id,meterStop,connectorId:closed.rows[0]?.connector_id});
         }else{
           const previous=await pool.query(
             'SELECT id FROM cv_ocpp_transactions WHERE id=$1 AND identity=$2 AND tenant_id=$3 AND stopped_at IS NOT NULL AND meter_stop_wh=$4',
