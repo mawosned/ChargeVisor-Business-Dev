@@ -1081,3 +1081,41 @@ test('Superadmin can recover an inconsistent owned pause in existing technical d
   await expect(row.locator('.cv-point-controls button')).toHaveCount(1);
   await expect(row.getByRole('button',{name:'Ladevorgang pausieren'})).toBeVisible();
 });
+
+
+test('only superadmin can request and download a received Lumina diagnosis',async({page})=>{
+  await mockBackend(page,'superadmin','individual');
+  const structure=mockOverview(A,'individual');
+  structure.stations[0].is_simulator=false;
+  await page.route('**/api/structure/overview?**',route=>route.fulfill({json:structure}));
+  await page.route('**/api/ocpp/live?**',route=>route.fulfill({json:{
+    live:[{station_id:STATION,identity:'cvci000001',connected:true,vendor:'Enelion',model:'Lumina'}],
+    connectors:[{station_id:STATION,identity:'cvci000001',connector_id:1,status:'Available'}],
+    transactions:[]
+  }}));
+  let requests=0,refreshes=0;
+  const job={id:'11111111-2222-3333-4444-555555555555',state:'awaiting_upload',bytes:0,expiresAt:new Date(Date.now()+900000).toISOString()};
+  await page.route('**/api/ocpp/diagnostics',route=>{
+    requests++;
+    expect(route.request().postDataJSON().pointId).toBe(POINT);
+    return route.fulfill({json:job});
+  });
+  await page.route('**/api/ocpp/diagnostics?**',route=>{
+    refreshes++;
+    return route.fulfill({json:{...job,state:'received',bytes:1234}});
+  });
+  await page.goto('/app');
+  await page.locator('#nav [data-page="sites"]').click();
+  const row=page.locator('.point-row').filter({hasText:'Stellplatz A1'});
+  await row.locator('[data-expand]').click();
+  await row.getByRole('button',{name:'Diagnosepaket anfordern'}).click();
+  await expect(page.getByRole('dialog')).toContainText('Nur GetDiagnostics');
+  expect(requests).toBe(0);
+  await page.getByRole('dialog').getByRole('button',{name:'Anfordern',exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText('Noch kein Archiv empfangen');
+  await expect(page.getByRole('link',{name:'Diagnosepaket herunterladen'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Status prüfen'}).click();
+  await expect(page.getByRole('dialog')).toContainText('1234 Bytes');
+  await expect(page.getByRole('link',{name:'Diagnosepaket herunterladen'})).toHaveAttribute('href',/download=1$/);
+  expect(requests).toBe(1);expect(refreshes).toBe(1);
+});
