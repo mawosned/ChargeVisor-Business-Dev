@@ -11,6 +11,7 @@ import {createOcppTestVerifier} from './ocpp-test-verifier.mjs';
 import {getPowerRecoveryStatus} from './ocpp-power-recovery.mjs';
 import {createFirmwareManager,ensureFirmwareSchema} from './ocpp-firmware.mjs';
 import {readStationHealth} from './ops-station-health.mjs';
+import {createDiagnosticInbox} from './ocpp-diagnostics.mjs';
 
 const now=()=>new Date().toISOString();
 const validId=id=>typeof id==='string'&&/^[-\w.:]{2,120}$/.test(id);
@@ -389,6 +390,27 @@ export function createOcppBridge(pool,env=process.env){
       return {code:200,action,response:outcome.response};
     }finally{ctx.advancedInProgress=false;}
   }
+  async function requestDiagnostics(station,location){
+    const ctx=active.get(station.identity);
+    if(!ctx||ctx.simulated||ctx.tenantId!==station.tenant_id||
+       ctx.stationId!==station.station_id||ctx.ws.readyState!==WebSocket.OPEN)
+      return {code:409,error:'Wallbox ist nicht verbunden'};
+    if(ctx.pendingCommand||ctx.controlling||ctx.configuringFreecharge||ctx.advancedInProgress||ctx.firmwareInProgress)
+      return {code:409,error:'Die Wallbox verarbeitet bereits einen Befehl'};
+    const payload={location,retries:1,retryInterval:30};
+    if(!validateOcppCsmsCommand('GetDiagnostics',payload).ok)
+      return {code:400,error:'Ungültiger Diagnoseauftrag'};
+    ctx.advancedInProgress=true;
+    try{
+      const result=await sendCommand(ctx,'GetDiagnostics',payload,{raw:true});
+      if(!result.ok)return {code:409,error:'GetDiagnostics: '+result.error};
+      if(!validateOcppCsmsResponse('GetDiagnostics',result.response).ok)
+        return {code:502,error:'Ungültige Diagnoseantwort'};
+      const fileExpected=typeof result.response.fileName==='string'&&result.response.fileName.length>0;
+      await event(ctx,'CSMS.GetDiagnostics',{fileExpected});
+      return {code:200,fileExpected};
+    }finally{ctx.advancedInProgress=false;}
+  }
   async function configureFreecharge(point){
     const ctx=active.get(point.ocpp_identity);
     if(!ctx||ctx.tenantId!==point.tenant_id||ctx.stationId!==point.station_id||
@@ -614,18 +636,21 @@ export function createOcppBridge(pool,env=process.env){
     virtualTokens.set(identity,{secret,until:Date.now()+120000});
     return secret;
   }
-  return {upgrade,simulate,active,issueVirtualToken,physical,configureFreecharge,control,readCompositeSchedule,advancedCommand,firmware:firmwareManager};
+  return {upgrade,simulate,active,issueVirtualToken,physical,configureFreecharge,control,readCompositeSchedule,advancedCommand,requestDiagnostics,firmware:firmwareManager};
 }
 export function createOcppApi({pool,getActor,bridge,port,env}){
   const origin=String(env.CV_PUBLIC_URL||'').replace(/\/$/,'');
   const testVerifier=createOcppTestVerifier({pool,env});
+  const diagnostics=createDiagnosticInbox({pool,bridge,origin});
   return async(req,res,path)=>{
     if(path==='/api/ocpp/test-verification')return testVerifier(req,res);
+    if(path.startsWith('/api/ocpp/diagnostic-upload/'))return diagnostics.upload(req,res,path);
     try{
       const actor=await getActor(req);
       if(!actor)return sendJSON(res,401,{error:'Nicht angemeldet'});
       const params=new URL(req.url,'http://localhost').searchParams;
       const tenantId=actor.role==='superadmin'?params.get('tenantId'):actor.tenant_id;
+      if(path==='/api/ocpp/diagnostics')return await diagnostics.handle(req,res,actor,params);
       if(path==='/api/ocpp/ops-summary'&&req.method==='GET'){
         if(actor.role!=='superadmin')return sendJSON(res,403,{error:'Nur Walectra darf Systemzustand prüfen'});
         const seconds=Number(params.get('staleSeconds')||180);

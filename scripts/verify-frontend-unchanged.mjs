@@ -27,7 +27,7 @@ import {dirname,resolve} from 'node:path';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const baseline='4f122a6d41338c017848b8270e3b769817366766';
 const files=Object.freeze({
-  'app-live.js':'f1024382f17d77d03e94b02f8238ab71e90cb4d7',
+  'app-live.js':'1208ceaff5931b1f57674d15e89407cb445164d4',
   'app.html':'2ffe5f5527fd655b995c9823231536b443971005',
   'app.js':'72eb69d35fb9b24e60a019bf098dc9c95fbb7aba',
   'index.html':'6ca240fe5c3bd89ba2ff076d17ef3284906cb0c2',

@@ -576,6 +576,45 @@
     });
   }
 
+  async function requestLuminaDiagnostics(button){
+    if(preview||state.role!=='super'||!state.tenant||liveUnavailable)return;
+    const point=myChargers().find(p=>p.id===button.dataset.luminaDiagnostics);
+    if(!point||getStation(point)?.isSimulator||!liveForPoint(point)?.connected)return;
+    const tenantId=state.tenant;
+    const close=modal('Lumina-Diagnosepaket',
+      '<p>Diagnosepaket für <strong>'+esc(point.location)+'</strong> anfordern? Es enthält vertrauliche Logs und Konfigurationen. Nur Superadmins haben Zugriff. Das Paket wird höchstens 15 Minuten im Arbeitsspeicher gehalten.</p>'+
+      '<p class="inline-help">Nur GetDiagnostics, keine Änderung an Ladeprofil, Konfiguration oder Ladung. HTTPS-Upload muss von der Firmware unterstützt werden.</p>'+
+      '<div class="modal-actions"><button type="button" class="btn ghost" data-close-modal>Abbrechen</button><button type="button" class="btn" id="requestDiagnostics">Anfordern</button></div>');
+    $('requestDiagnostics').addEventListener('click',async()=>{
+      if(preview||state.role!=='super'||state.tenant!==tenantId){close();return;}
+      const trigger=$('requestDiagnostics');trigger.disabled=true;
+      try{
+        const result=await api('/api/ocpp/diagnostics','POST',{tenantId,pointId:point.id});
+        if(!trigger.isConnected||state.tenant!==tenantId)return;
+        const path='/api/ocpp/diagnostics?'+new URLSearchParams({tenantId,id:result.id}).toString();
+        function show(job){
+          if(preview||state.role!=='super'||state.tenant!==tenantId)return;
+          const ready=job.state==='received',failed=job.state==='failed';
+          modal('Lumina-Diagnosepaket',
+            '<p role="status">'+esc(ready?'Diagnosepaket empfangen ('+job.bytes+' Bytes).':failed?job.error:
+              job.state==='uploading'?'Upload läuft.':'Diagnose angefordert. Noch kein Archiv empfangen.')+'</p>'+
+            '<p class="inline-help">Verfügbar bis '+esc(new Date(job.expiresAt).toLocaleTimeString('de-DE'))+'. Nicht im öffentlichen Repository oder ungeschützt weitergeben.</p>'+
+            '<div class="modal-actions"><button type="button" class="btn ghost" data-close-modal>Schließen</button>'+
+            (ready?'<a class="btn" href="'+esc(path+'&download=1')+'">Diagnosepaket herunterladen</a>':
+             failed?'':'<button type="button" class="btn" id="refreshDiagnostics">Status prüfen</button>')+'</div>');
+          const refresh=$('refreshDiagnostics');
+          refresh?.addEventListener('click',async()=>{
+            if(preview||state.role!=='super'||state.tenant!==tenantId)return;
+            refresh.disabled=true;
+            try{const next=await api(path);if(refresh.isConnected)show(next);}
+            catch(error){if(refresh.isConnected){toast(error.message);refresh.disabled=false;}}
+          });
+        }
+        show(result);
+      }catch(error){if(trigger.isConnected){toast(error.message);trigger.disabled=false;}}
+    });
+  }
+
   async function readCompositeSchedule(button){
     if(preview||state.role!=='super'||!state.tenant)return;
     const point=myChargers().find(p=>p.id===button.dataset.readComposite);
@@ -846,6 +885,7 @@
             if(state.role==='super')html+='<div class="point-actions"><button class="btn ghost small" data-edit-point="'+esc(p.id)+'">Umbenennen</button><button class="btn ghost small" data-toggle-point="'+esc(p.id)+'">'+(p.disabled?'Aktivieren':'Deaktivieren')+'</button>'+
               (station&&!station.isSimulator&&p.ocppId?'<button class="btn ghost small" data-charge-mode="'+esc(p.id)+'">Lademodus: '+(p.freechargeEnabled?'Freecharge':'RFID')+'</button>':'')+
               (station&&!station.isSimulator&&p.ocppId?'<button type="button" class="btn ghost small" data-read-composite="'+esc(p.id)+'">OCPP-Ladeprofil prüfen</button>':'')+
+              (!preview&&!liveUnavailable&&live?.connected&&station&&!station.isSimulator&&p.ocppId?'<button type="button" class="btn ghost small" data-lumina-diagnostics="'+esc(p.id)+'">Diagnosepaket anfordern</button>':'')+
               (!preview&&!liveUnavailable&&live?.connected&&station&&!station.isSimulator&&activeCharge(p)?.remote_paused?
                 '<button type="button" class="btn ghost small" data-ocpp-control="resume" data-point-id="'+esc(p.id)+'" aria-label="ChargeVisor-Pausenprofil aufheben">ChargeVisor-Pausenprofil aufheben</button>':'')+'</div>';
             if(station&&!station.isSimulator)html+='<div class="point-actions">'+
@@ -1942,6 +1982,8 @@
   if(extend){extendStation(extend.dataset.extendStation);return;}
   const chargePermission=e.target.closest('[data-charge-permissions]');
   if(chargePermission){changeChargePermissions(chargePermission.dataset.chargePermissions);return;}
+  const diagnostics=e.target.closest('[data-lumina-diagnostics]');
+  if(diagnostics){await requestLuminaDiagnostics(diagnostics);return;}
   const composite=e.target.closest('[data-read-composite]');
   if(composite){await readCompositeSchedule(composite);return;}
   const command=e.target.closest('[data-ocpp-control]');
