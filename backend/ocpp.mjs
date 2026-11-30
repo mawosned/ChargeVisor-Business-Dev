@@ -6,7 +6,7 @@ import {createPhysicalOcpp,ensurePhysicalOcppSchema} from './physical-ocpp.mjs';
 import {chargingReport} from './charging-report.mjs';
 import {applyLuminaFreecharge,handleFreechargeConfiguration} from './freecharge.mjs';
 import {validateOcppCsmsCommand,validateOcppCsmsResponse} from './ocpp-command-catalog.mjs';
-import {summarizeCompositeSchedule} from './ocpp-composite-read.mjs';
+import {summarizeCompositeSchedule,currentSample,diagnosticConfig,diagnosticKeys} from './ocpp-composite-read.mjs';
 import {createOcppTestVerifier} from './ocpp-test-verifier.mjs';
 import {getPowerRecoveryStatus} from './ocpp-power-recovery.mjs';
 import {createFirmwareManager,ensureFirmwareSchema} from './ocpp-firmware.mjs';
@@ -185,8 +185,10 @@ export function createOcppBridge(pool,env=process.env){
       case 'MeterValues': {
         const connectorId=Number(p.connectorId);
         if(!Number.isInteger(connectorId)||connectorId<0||connectorId>128){fail('PropertyConstraintViolation','Ungültiger Connector');return;}
-        let energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null;
+        let energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null,currentTelemetry=null;
         for(const row of (Array.isArray(p.meterValue)?p.meterValue:[]).slice(-3)){
+          const currents=currentSample(row);
+          if(currents&&(!currentTelemetry||currents.sampleMs>=currentTelemetry.sampleMs))currentTelemetry=currents;
           let reportedPower=null;
           const phasePower=new Map();
           for(const s of (Array.isArray(row?.sampledValue)?row.sampledValue:[]).slice(0,16)){
@@ -227,7 +229,7 @@ export function createOcppBridge(pool,env=process.env){
         // Only connector 0 may supply an explicit station-level reading.
         await state(ctx,{action:c.action,energyWh,powerW:connectorId===0?livePowerW:null});
         if(connectorId>0)await connectorState(ctx,connectorId,{energyWh,powerW:livePowerW,powerAt});
-        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs});
+        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs,...(currentTelemetry?{currentTelemetry}:{})});
         reply({});return;
       }
       case 'Authorize': {
@@ -417,6 +419,26 @@ export function createOcppBridge(pool,env=process.env){
     ctx.advancedInProgress=true;
     try{
       const result=await sendCommand(ctx,'GetCompositeSchedule',request,{raw:true});
+      if(!result.ok&&result.error==='NotSupported'){
+        // No standard OCPP 1.6 command lists installed profiles. Read only
+        // explicitly allowlisted settings and actual reported meter samples.
+        const config=await sendCommand(ctx,'GetConfiguration',{key:diagnosticKeys},{raw:true});
+        const configuration=config.ok?diagnosticConfig(config.response):[];
+        const evidence=await pool.query(`
+          SELECT payload->'currentTelemetry' AS reading
+          FROM cv_ocpp_events WHERE tenant_id=$1 AND identity=$2 AND NOT simulated
+            AND action='MeterValues' AND payload->>'connectorId'=$3
+            AND created_at>=now()-interval '2 minutes'
+            AND jsonb_typeof(payload->'currentTelemetry'->'sampleMs')='number'
+            AND (payload->'currentTelemetry'->>'sampleMs')::numeric>=extract(epoch FROM now()-interval '2 minutes')*1000
+          ORDER BY (payload->'currentTelemetry'->>'sampleMs')::numeric DESC,id DESC LIMIT 1`,
+          [ctx.tenantId,ctx.identity,String(point.connector_number)]);
+        return {code:200,connectorId:point.connector_number,diagnostic:{
+          status:'NotSupported',reported:false,periods:[],unit:null,configuration,
+          current:evidence.rows[0]?.reading||null,
+          note:'GetCompositeSchedule nicht unterstützt. Messwerte und Konfiguration sind keine Liste aktiver Ladeprofile. Die Ursache eines Limits ist damit nicht bewiesen.'
+        }};
+      }
       if(!result.ok)return {
         code:result.error==='NotSupported'?422:409,
         error:result.error==='NotSupported'?'Wallbox unterstützt GetCompositeSchedule nicht':
