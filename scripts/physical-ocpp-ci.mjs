@@ -342,6 +342,19 @@ try{
   const power=(await request('/api/ocpp/analytics?period=day&metric=power&siteId='+site.id,{cookie:admin.cookie})).data.power;
   assert.equal(Number(power.at(-1).kw),6);
   assert.ok(power.at(-1).reported>=1);
+  // A delayed reading must remain in its own measurement bucket, not replace
+  // the newest 6 kW sample. The raw OCPP event remains available for diagnostics.
+  const delayedAt=new Date(Date.now()-240000).toISOString();
+  assert.equal((await call(resumed,'MeterValues',sample(1,delayedAt,11040)))[0],3);
+  const delayed=(await pool.query("SELECT payload FROM cv_ocpp_events WHERE identity=$1 AND action='MeterValues' ORDER BY id DESC LIMIT 1",[credentials.identity])).rows[0].payload;
+  assert.equal(delayed.powerW,11040);
+  assert.equal(delayed.powerSampleMs,Date.parse(delayedAt));
+  const afterDelayed=(await request('/api/ocpp/analytics?period=day&metric=power&siteId='+site.id,{cookie:admin.cookie})).data.power;
+  assert.equal(Number(afterDelayed.at(-1).kw),6);
+  const stopEvidence=(await pool.query("SELECT payload FROM cv_ocpp_events WHERE identity=$1 AND action='StopTransaction' AND payload->>'transactionId'=$2",[credentials.identity,String(tx)])).rows[0].payload;
+  assert.equal(stopEvidence.connectorId,1);
+  assert.ok(Number.isFinite(stopEvidence.stoppedSampleMs));
+  console.log('PASS historical power uses measurement time and records confirmed connector stop');
   const otherSite=await post('/api/structure/sites',superadmin,{tenantId:tenant.id,name:'Zweite Garage',
     street:'Testweg',houseNumber:'2',postalCode:'80331',city:'München',country:'Deutschland'});
   const filtered=requestPath=>request('/api/ocpp/sessions?'+requestPath,{cookie:admin.cookie});
