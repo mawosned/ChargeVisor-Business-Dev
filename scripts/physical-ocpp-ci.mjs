@@ -300,8 +300,8 @@ try{
   await command('pause','SetChargingProfile');
   await call(resumed,'StatusNotification',{connectorId:1,status:'Charging',errorCode:'NoError'});
   await post(control,admin.cookie,{pointId:connector,command:'resume'},403);
-  const cleared=await command('resume','ClearChargingProfile',{cookie:superadmin});
-  assert.deepEqual(cleared,{id:tx});
+  const pauseProfileCleared=await command('resume','ClearChargingProfile',{cookie:superadmin});
+  assert.deepEqual(pauseProfileCleared,{id:tx});
   assert.equal((await pool.query('SELECT remote_paused FROM cv_ocpp_transactions WHERE id=$1',[tx])).rows[0].remote_paused,false);
   console.log('PASS explicit scoped pause recovery during Charging and idempotent Unknown response');
   assert.equal((await command('stop','RemoteStopTransaction')).transactionId,tx);
