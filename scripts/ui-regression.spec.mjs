@@ -1054,6 +1054,25 @@ test('Superadmin can recover an inconsistent owned pause in existing technical d
   await row.locator('[data-expand]').click();
   const recovery=page.getByRole('button',{name:'ChargeVisor-Pausenprofil aufheben'});
   await expect(recovery).toBeVisible();
+  let diagnostics=0;
+  await page.route('**/api/ocpp/composite-schedule',route=>{
+    diagnostics++;
+    expect(route.request().postDataJSON().pointId).toBe(POINT);
+    return route.fulfill({json:{connectorId:1,diagnostic:{
+      status:'NotSupported',reported:false,periods:[],unit:null,
+      current:{sampleMs:Date.now(),offeredA:6,importedA:{L1:5.9}},
+      configuration:[{key:'MeterValuesSampledData',value:'Current.Offered,Current.Import'}]
+    }}});
+  });
+  await page.getByRole('button',{name:'OCPP-Ladeprofil prüfen'}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog).toContainText('Von Wallbox angeboten');
+  await expect(dialog).toContainText('6 A');
+  await expect(dialog).toContainText('L1: 5.9 A');
+  await expect(dialog).toContainText('Keine Änderung an Ladestrom');
+  await dialog.getByRole('button',{name:'Schließen'}).click();
+  expect(diagnostics).toBe(1);
+  expect(commands).toHaveLength(0);
   await recovery.click();
   await expect.poll(()=>commands.length).toBe(1);
   expect(commands[0].pointId).toBe(POINT);
