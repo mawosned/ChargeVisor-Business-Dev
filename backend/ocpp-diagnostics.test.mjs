@@ -22,11 +22,11 @@ async function upload(inbox,path,body,method='PUT',headers={}){
   const res=response();await inbox.upload(request(method,body,headers),res,path);return res;
 }
 function setup({url=origin,valid=true,fileExpected=true}={}){
-  let location,calls=0,time=Date.now();
-  const pool={async query(sql,params){assert.deepEqual(params,[pointId,tenantId]);assert.match(sql,/NOT s.is_simulator/);return {rows:valid?[station]:[]};}};
+  let location,calls=0,time=Date.now(),status=null;
+  const pool={async query(sql,params){if(sql.includes('DiagnosticsStatusNotification')){assert.deepEqual(params.slice(0,2),[tenantId,station.identity]);assert.ok(Date.parse(params[2])<=time);return {rows:status?[{status}]:[]};}assert.deepEqual(params,[pointId,tenantId]);assert.match(sql,/NOT s.is_simulator/);return {rows:valid?[station]:[]};}};
   const bridge={async requestDiagnostics(s,l){assert.deepEqual(s,station);location=l;calls++;return {code:200,fileExpected};}};
   const inbox=createDiagnosticInbox({pool,bridge,origin:url,clock:()=>time});
-  return {inbox,get location(){return location;},get calls(){return calls;},advance(ms){time+=ms;}};
+  return {inbox,get location(){return location;},get calls(){return calls;},advance(ms){time+=ms;},setStatus(value){status=value;}};
 }
 test('scoped HTTPS diagnostic request, single-use upload, tenant-bound authenticated download and expiry',async t=>{
   const ctx=setup();t.after(()=>ctx.inbox.close());
@@ -72,4 +72,29 @@ test('HTTPS required; missing station or empty OCPP fileName fail closed',async 
   const res=await handle(ctx.inbox,'POST',superadmin,{body:{tenantId,pointId}});
   assert.equal(res.json().state,'failed');
   assert.equal((await upload(ctx.inbox,new URL(ctx.location).pathname,data)).code,404);
+});
+
+test('actual OCPP status is visible; Uploaded alone is never archive receipt; UploadFailed revokes upload token',async t=>{
+  const ctx=setup();t.after(()=>ctx.inbox.close());
+  const started=await handle(ctx.inbox,'POST',superadmin,{body:{tenantId,pointId}});
+  const job=started.json(),query=new URLSearchParams({tenantId,id:job.id}).toString();
+  ctx.setStatus('Uploading');
+  assert.equal((await handle(ctx.inbox,'GET',superadmin,{query})).json().state,'uploading');
+  ctx.setStatus('Uploaded');
+  assert.equal((await handle(ctx.inbox,'GET',superadmin,{query})).json().state,'reported_uploaded');
+  assert.equal((await handle(ctx.inbox,'GET',superadmin,{query:query+'&download=1'})).code,409);
+  ctx.setStatus('UploadFailed');
+  const failed=(await handle(ctx.inbox,'GET',superadmin,{query})).json();
+  assert.equal(failed.state,'failed');assert.match(failed.error,/UploadFailed/);
+  assert.equal(failed.chargerStatus,'UploadFailed');
+  assert.equal((await upload(ctx.inbox,new URL(ctx.location).pathname,data)).code,404);
+});
+test('receiver errors are shown without exposing tokens or paths',async t=>{
+  const ctx=setup();t.after(()=>ctx.inbox.close());
+  const job=(await handle(ctx.inbox,'POST',superadmin,{body:{tenantId,pointId}})).json();
+  assert.equal((await upload(ctx.inbox,new URL(ctx.location).pathname,Buffer.from('bad archive'))).code,415);
+  const query=new URLSearchParams({tenantId,id:job.id}).toString();
+  const status=(await handle(ctx.inbox,'GET',superadmin,{query})).json();
+  assert.match(status.receiverError,/kein gzip/);assert.equal(status.state,'awaiting_upload');
+  assert.ok(!JSON.stringify(status).includes(ctx.location));
 });
