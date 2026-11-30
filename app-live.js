@@ -5,6 +5,7 @@
     sessionFilters:{month:'',custom:false,from:'',to:'',user:'',site:''}};
   const firstSessionMonth=new Map();
   let account=null;
+  let liveUnavailable=false,liveEpoch=0,livePoll=null,overviewRequest=0;
   let overviewSite='',overviewPeriod='day',overviewMetric='power';
   const collapsedSites=new Set();
   const premiumText='Premium-Funktion. Kontaktiere Walectra für die Freischaltung.';
@@ -15,7 +16,7 @@
   const activeCharge=point=>db.transactions?.find(x=>x.point_id===point.id);
   function measuredPower(point){
     const live=exactConnector(point);
-    if(point.disabled||!liveForPoint(point)?.connected||!live?.status)return null;
+    if(liveUnavailable||point.disabled||!liveForPoint(point)?.connected||!live?.status)return null;
     // A confirmed idle connector contributes no charging power, even when
     // the last reported meter value was positive. Do not infer zero offline.
     if(live.status==='Available'&&!activeCharge(point))return 0;
@@ -53,7 +54,7 @@
   };
   const controlIcon=command=>'<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="currentColor">'+chargeControlIcon[command]+'</svg>';
   function pointControls(point,status){
-    if(getStation(point)?.isSimulator||point.disabled||!liveForPoint(point)?.connected)return '';
+    if(liveUnavailable||getStation(point)?.isSimulator||point.disabled||!liveForPoint(point)?.connected)return '';
     const active=activeCharge(point),connectorStatus=exactConnector(point)?.status;
     const play=()=>controlButton(point,'start',active?'Ladevorgang fortsetzen':'Ladevorgang starten',controlIcon('start'));
     const pause=()=>controlButton(point,'pause','Ladevorgang pausieren',controlIcon('pause'));
@@ -146,6 +147,7 @@
     // This also applies to a user who can see only one point of a shared chain.
     const connector=exactConnector(point);
     if(!connector?.status)return 'Nicht verbunden';
+    if(liveUnavailable)return 'Unbekannt';
     if(!live.connected)return 'Offline';
     switch(connector.status){
       case 'Charging':return 'Lädt';
@@ -158,7 +160,7 @@
     }
   };
   const connectorUnconfirmed=point=>!point.disabled&&!exactConnector(point)?.status;
-  const confirmedOnline=point=>!point.disabled&&liveForPoint(point)?.connected===true&&
+  const confirmedOnline=point=>!liveUnavailable&&!point.disabled&&liveForPoint(point)?.connected===true&&
     !connectorUnconfirmed(point)&&deviceStatus(point)!=='Offline';
   const connectorStatusReason=point=>locale()==='en-GB'
     ?(liveForPoint(point)?.connected?'Master/device connected. No connector status received.':'No connector status received.')
@@ -195,8 +197,8 @@
     if(!allowed.some(x=>x[0]===activePage))activePage=state.page='overview';
     $('nav').innerHTML=allowed.map(([id,name,icon])=>link(id,name,icon,id===activePage)).join('');
   }
-  async function api(path,method='GET',data,format='json'){
-  const options={method,credentials:'same-origin',headers:{}};
+  async function api(path,method='GET',data,format='json',signal){
+  const options={method,credentials:'same-origin',headers:{},...(signal?{signal}:{})};
   if(preview){
     if(method!=='GET')throw Error('Änderungen sind in der Rollenvorschau deaktiviert.');
     options.headers['X-CV-Preview-User']=preview.userId;
@@ -214,7 +216,13 @@
   const canInvite=()=>state.role==='super'||(state.role==='admin'&&account?.canInviteUsers===true);
   const canDownloadPdf=()=>state.role==='super'||(state.role==='admin'&&account?.canDownloadPdf===true);
 
+  function validTelemetry(data){
+    if(!Array.isArray(data?.live)||!Array.isArray(data?.connectors)||
+      (data.transactions!==undefined&&!Array.isArray(data.transactions)))throw Error('Ungültige Live-Daten');
+    return data;
+  }
   async function loadLive(){
+  liveEpoch++;
   if(!account){
     try{account=(await api('/api/auth/me')).user;}
     catch{window.location.replace('/login');return false;}
@@ -227,9 +235,10 @@
   db.tenants=tenants.map(t=>({...t,site:''}));
   if(!tenants.some(t=>t.id===state.tenant))state.tenant=tenants[0]?.id||'';
   db.sites=[];db.stations=[];db.people=[];db.chargers=[];db.sessions=[];db.tags=[];db.ocpp=[];db.ocppConnectors=[];
-  if(!state.tenant)return true;
+  if(!state.tenant){liveUnavailable=false;return true;}
   if(state.role==='user'){
     const [p,telemetry]=await Promise.all([api('/api/points'),api('/api/ocpp/live')]);
+    validTelemetry(telemetry);liveUnavailable=false;
     db.ocpp=(telemetry.live||[]).filter(x=>testTools()||!x.simulated);
     db.ocppConnectors=(telemetry.connectors||[]).filter(x=>testTools()||!x.simulated);
     db.transactions=telemetry.transactions||[];
@@ -257,6 +266,7 @@
     ]);
     db.rfidStatus=rfid?rfid.configured?'ready':'unconfigured':preview?'preview':'unavailable';
     db.tags=(rfid?.cards||[]).map(card=>({...card,tenant:state.tenant}));
+    validTelemetry(telemetry);liveUnavailable=false;
     db.ocpp=(telemetry.live||[]).filter(x=>testTools()||!x.simulated);
     db.ocppConnectors=(telemetry.connectors||[]).filter(x=>testTools()||!x.simulated);
     db.transactions=telemetry.transactions||[];
@@ -334,7 +344,7 @@
     template.innerHTML=html;
     syncLiveNodes(target,template.content);
   }
-  function renderLiveOnly(){
+  function renderLiveOnly(refreshAnalytics=true){
     const content=$('content');
     if(!content)return;
     const template=document.createElement('template');
@@ -347,8 +357,12 @@
         if(previous&&next)next.innerHTML=previous.innerHTML;
       }
     }
+    if(state.page==='overview'&&!(overviewPeriod==='day'&&overviewMetric==='power')){
+      const previous=$('analyticsTotal'),next=template.content.querySelector('#analyticsTotal');
+      if(previous&&next)next.textContent=previous.textContent;
+    }
     syncLiveNodes(content,template.content);
-    if(state.page==='overview'){void loadOverview();syncOverviewNavigation();}
+    if(state.page==='overview'){if(refreshAnalytics)void loadOverview();syncOverviewNavigation();}
   }
 
   function render(){
@@ -432,13 +446,14 @@
   async function loadOverview(){
     const chart=$('analyticsChart'),recent=$('analyticsSessions');
     if(!chart)return;
+    const request=++overviewRequest;
     const power=overviewPeriod==='day'&&overviewMetric==='power';
     const period=overviewPeriod;
     const query=new URLSearchParams({...scope(),period,metric:power?'power':'energy'});
     if(validOverviewSite())query.set('siteId',overviewSite);
     try{
       const report=await api('/api/ocpp/analytics?'+query);
-      if(!chart.isConnected)return;
+      if(!chart.isConnected||request!==overviewRequest)return;
       const buckets=report.buckets||[];
       syncLiveMarkup(chart,renderTimeChart(power?report.power||[]:buckets,{power,period}));
       if(!power){
@@ -450,7 +465,7 @@
       syncLiveMarkup(recent,rows.length?'<div class="table-wrap"><table class="data-table"><thead><tr><th>Beginn</th><th>Ladepunkt</th><th>Nutzer</th><th>Energie</th><th>Status</th></tr></thead><tbody>'+
         rows.map(row=>'<tr>'+[row.start,row.point,row.user||'–',row.kwh===null?'–':num(row.kwh)+' kWh',row.status].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+
         '</tbody></table></div>':'<p class="inline-help">Noch keine Ladevorgänge.</p>');
-    }catch(err){if(chart.isConnected)chart.textContent=err.message;}
+    }catch(err){if(chart.isConnected&&request===overviewRequest)chart.textContent=err.message;}
   }
 
   function syncOverviewNavigation(){
@@ -587,9 +602,11 @@
 
   async function runChargingCommand(button){
     if(preview||button.disabled)return;
+    if(liveUnavailable){toast('Live-Daten momentan nicht verfügbar.');return;}
     const command=button.dataset.ocppControl,label=button.getAttribute('aria-label');
     if(!(command==='reset'?canReset():canControl())){showPremium(label);return;}
     const send=async()=>{
+      if(liveUnavailable){toast('Live-Daten momentan nicht verfügbar.');return;}
       button.disabled=true;
       try{
         await api('/api/ocpp/control','POST',{...scope(),pointId:button.dataset.pointId,command});
@@ -618,12 +635,12 @@
     const online=enabled.filter(confirmedOnline).length;
     const missing=enabled.filter(connectorUnconfirmed);
     const unknown=missing.length;
-    const healthy=enabled.length>0&&!unknown&&!faults.length;
+    const healthy=!liveUnavailable&&enabled.length>0&&!unknown&&!faults.length;
     const ready=statuses.filter(status=>status==='Bereit').length,charging=statuses.filter(status=>status==='Lädt').length;
     const issue=faults[0],issueSite=issue&&sites.find(site=>site.id===issue.siteId);
     const failureTime=issue&&deviceStatus(issue)!=='Offline'?exactConnector(issue)?.status_changed_at:null;
     const timeLabel=failureTime?new Intl.DateTimeFormat(locale(),{timeZone:'Europe/Berlin',hour:'2-digit',minute:'2-digit'}).format(new Date(failureTime)):'';
-    const systemLine=healthy?'Alle '+countLabel(enabled.length,'Ladepunkt','Ladepunkte')+' online':
+    const systemLine=liveUnavailable?'Live-Daten momentan nicht verfügbar. Verbindungsstatus wird erneut geprüft.':healthy?'Alle '+countLabel(enabled.length,'Ladepunkt','Ladepunkte')+' online':
       issue?countLabel(faults.length,'Ladepunkt gestört','Ladepunkte gestört')+(unknown?' · '+confirmedCountLabel(online,enabled.length):''):
         enabled.length?confirmedCountLabel(online,enabled.length):'Keine aktiven Ladepunkte';
     const stats=[
@@ -742,6 +759,7 @@
   let html=inOverview?'<div class="panel-head"><h2>Standorte &amp; Ladepunkte</h2>'+tools+'</div>':head(state.role==='user'?'Meine Ladepunkte':'Standorte & Ladepunkte',
     state.role==='super'?'Walectra richtet die Hardware ein und verwaltet technische IDs.':
     state.role==='admin'?'Von Walectra eingerichtete Ladepunkte. Du kannst Nutzer zuweisen.':'Nur die Ladepunkte, für die du freigeschaltet bist.',tools);
+  if(liveUnavailable&&!inOverview)html+='<p class="inline-help" role="status">Live-Daten momentan nicht verfügbar. Verbindungsstatus wird erneut geprüft.</p>';
   html+='<div class="toolbar"><input class="search" id="searchInput" placeholder="Standort oder Ladepunkt suchen …" value="'+esc(state.query)+'"><span class="micro">'+
     countLabel(points.length,'Ladepunkt','Ladepunkte')+' · '+countLabel(places.length,'Standort','Standorte')+'</span></div>';
   for(const site of filtered){
@@ -2090,15 +2108,31 @@
     if(changingView||!account||!state.tenant||!['sites','overview'].includes(state.page))return;
     if(document.visibilityState==='hidden'||$('modalHost').innerHTML)return;
     if(document.activeElement?.id==='searchInput')return;
-    const tid=state.tenant;
-    const view=preview;
-    const r=await api('/api/ocpp/live?tenantId='+encodeURIComponent(tid));
-    if(changingView||state.tenant!==tid||preview!==view||$('modalHost').innerHTML||
-       !['sites','overview'].includes(state.page)||document.activeElement?.id==='searchInput')return;
-    db.ocpp=(r.live||[]).filter(x=>testTools()||!x.simulated);
-    db.ocppConnectors=(r.connectors||[]).filter(x=>testTools()||!x.simulated);
-    db.transactions=r.transactions||[];
-    renderLiveOnly();
+    const tid=state.tenant,view=preview,epoch=liveEpoch;
+    if(livePoll?.epoch===epoch)return;
+    const pending={epoch};livePoll=pending;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),8000);
+    const current=()=>!changingView&&state.tenant===tid&&preview===view&&liveEpoch===epoch&&
+       ['sites','overview'].includes(state.page)&&!$('modalHost').innerHTML&&document.activeElement?.id!=='searchInput';
+    try{
+      const r=validTelemetry(await api('/api/ocpp/live?tenantId='+encodeURIComponent(tid),'GET',undefined,'json',controller.signal));
+      if(!current())return;
+      db.ocpp=r.live.filter(x=>testTools()||!x.simulated);
+      db.ocppConnectors=r.connectors.filter(x=>testTools()||!x.simulated);
+      db.transactions=r.transactions||[];
+      liveUnavailable=false;
+      renderLiveOnly();
+    }catch(err){
+      if(current()){
+        liveUnavailable=true;
+        renderLiveOnly(false);
+      }
+      throw err;
+    }finally{
+      clearTimeout(timer);
+      if(livePoll===pending)livePoll=null;
+    }
   }
   async function init(){
   try{

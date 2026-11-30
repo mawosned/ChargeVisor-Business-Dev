@@ -451,17 +451,31 @@ export function createPhysicalOcpp(pool,env){
           AND ($2::uuid IS NULL OR EXISTS (
             SELECT 1 FROM cv_point_access a WHERE a.tenant_id=p.tenant_id AND a.user_id=$2 AND a.chargepoint_id=p.id
           ))
-      ), readings AS (
-        SELECT DISTINCT ON (bucket,p.id) p.id,
-          date_bin(interval '2 minutes',e.created_at,'2000-01-01T00:00:00Z') AS bucket,
+      ), candidates AS (
+        SELECT p.id,e.id AS event_id,e.created_at,
+          CASE
+            WHEN e.action='MeterValues' AND jsonb_typeof(e.payload->'powerSampleMs')='number'
+              THEN to_timestamp((e.payload->>'powerSampleMs')::double precision/1000)
+            WHEN e.action='MeterValues' AND e.payload ? 'powerSampleMs' THEN NULL
+            WHEN e.action='StopTransaction' AND jsonb_typeof(e.payload->'stoppedSampleMs')='number'
+              THEN to_timestamp((e.payload->>'stoppedSampleMs')::double precision/1000)
+            ELSE e.created_at
+          END AS measured_at,
           CASE WHEN e.action='MeterValues' THEN (e.payload->>'powerW')::numeric ELSE 0 END AS watts
         FROM cv_ocpp_events e
         JOIN eligible p ON p.ocpp_identity=e.identity AND e.payload->>'connectorId'=p.connector_number::text
-        WHERE e.tenant_id=$1 AND NOT e.simulated AND e.action IN ('MeterValues','StatusNotification')
+        WHERE e.tenant_id=$1 AND NOT e.simulated AND e.action IN ('MeterValues','StatusNotification','StopTransaction')
           AND e.created_at>=date_trunc('day',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin'
           AND (e.action='MeterValues' AND jsonb_typeof(e.payload->'powerW')='number'
-            OR e.action='StatusNotification' AND e.payload->>'status' IN ('Available','Preparing','Finishing'))
-        ORDER BY bucket,p.id,e.created_at DESC,e.id DESC
+            OR e.action='StatusNotification' AND e.payload->>'status' IN ('Available','Preparing','Finishing')
+            OR e.action='StopTransaction')
+      ), readings AS (
+        SELECT DISTINCT ON (bucket,id) id,
+          date_bin(interval '2 minutes',measured_at,'2000-01-01T00:00:00Z') AS bucket,watts
+        FROM candidates
+        WHERE measured_at>=date_trunc('day',now() AT TIME ZONE 'Europe/Berlin') AT TIME ZONE 'Europe/Berlin'
+          AND measured_at<=now()
+        ORDER BY bucket,id,measured_at DESC,created_at DESC,event_id DESC
       )
       SELECT bucket,sum(watts)/1000 AS kw,count(*)::int AS reported,
         (SELECT count(*)::int FROM eligible) AS points

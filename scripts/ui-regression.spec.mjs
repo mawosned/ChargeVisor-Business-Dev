@@ -971,3 +971,59 @@ test('PDF report uses the same original wordmark without changing premium gating
   expect(pdf).toContain('/Subtype /Image /Width 512 /Height 160');
   expect(pdf).toContain('/Logo Do Q');
 });
+
+
+test('Failed, malformed and recovered live polling preserves design and never claims stale online status',async({page})=>{
+  await page.addInitScript(()=>{
+    const interval=window.setInterval.bind(window);
+    window.setInterval=(callback,ms,...args)=>{
+      if(ms===12000){window.__cvTestLiveTick=callback;return 123456;}
+      return interval(callback,ms,...args);
+    };
+  });
+  await mockBackend(page,'superadmin','individual');
+  const structure=mockOverview(A,'individual');
+  structure.stations[0].is_simulator=false;
+  await page.route('**/api/structure/overview?**',route=>route.fulfill({json:structure}));
+  let mode='ok';
+  await page.route('**/api/ocpp/live?**',route=>{
+    if(mode==='503')return route.fulfill({status:503,json:{error:'Temporary outage'}});
+    if(mode==='malformed')return route.fulfill({json:{unexpected:true}});
+    return route.fulfill({json:{
+      live:[{station_id:STATION,identity:'cvci000001',connected:true}],
+      connectors:[{station_id:STATION,identity:'cvci000001',connector_id:1,status:'Charging',
+        power_w:11040,power_updated_at:new Date().toISOString()}],
+      transactions:[{point_id:POINT,remote_paused:false}]
+    }});
+  });
+  await page.goto('/app');
+  const banner=page.locator('.cv-overview-status');
+  const row=page.locator('.point-row').filter({hasText:'Stellplatz A1'});
+  await expect(banner).toContainText('Alles OK');
+  await expect(row.locator('.cv-point-power')).toHaveText('11,04 kW');
+  await expect(row.getByRole('button',{name:'Ladevorgang pausieren'})).toBeVisible();
+  await page.evaluate(()=>{window.__cvImage=document.querySelector('.point-row .lumina-preview img');});
+  for(const failure of ['503','malformed']){
+    mode=failure;
+    await page.evaluate(()=>window.__cvTestLiveTick());
+    await expect(banner).toContainText('Live-Daten momentan nicht verfügbar');
+    await expect(banner).not.toContainText('Alles OK');
+    await expect(row.locator('.cv-point-status')).toContainText('Unbekannt');
+    await expect(row.locator('.cv-point-power')).toHaveCount(0);
+    await expect(row.locator('.cv-point-controls button')).toHaveCount(0);
+    await expect(page.locator('#analyticsTotal')).toHaveText('–');
+    expect(await page.evaluate(()=>window.__cvImage===document.querySelector('.point-row .lumina-preview img'))).toBe(true);
+    mode='ok';
+    await page.evaluate(()=>window.__cvTestLiveTick());
+    await expect(banner).toContainText('Alles OK');
+    await expect(row.locator('.cv-point-power')).toHaveText('11,04 kW');
+  }
+  await page.locator('#nav [data-page="sites"]').click();
+  mode='503';
+  await page.evaluate(()=>window.__cvTestLiveTick());
+  await expect(page.locator('#content [role="status"]')).toContainText('Live-Daten momentan nicht verfügbar');
+  mode='ok';
+  await page.evaluate(()=>window.__cvTestLiveTick());
+  await expect(page.locator('#content [role="status"]')).toHaveCount(0);
+  await expect(row.locator('.cv-point-status')).toContainText('Lädt');
+});
