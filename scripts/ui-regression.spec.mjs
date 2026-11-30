@@ -1108,7 +1108,8 @@ test('only superadmin can request and download a received Lumina diagnosis',asyn
   await page.locator('#nav [data-page="sites"]').click();
   const row=page.locator('.point-row').filter({hasText:'Stellplatz A1'});
   await row.locator('[data-expand]').click();
-  await row.getByRole('button',{name:'Diagnosepaket anfordern'}).click();
+  // Technical details render as a sibling of the compact point row.
+  await page.getByRole('button',{name:'Diagnosepaket anfordern'}).click();
   await expect(page.getByRole('dialog')).toContainText('Nur GetDiagnostics');
   expect(requests).toBe(0);
   await page.getByRole('dialog').getByRole('button',{name:'Anfordern',exact:true}).click();
