@@ -27,14 +27,14 @@ import {dirname,resolve} from 'node:path';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 const baseline='4f122a6d41338c017848b8270e3b769817366766';
 const files=Object.freeze({
-  'app-live.js':'6fa5b334d3f3ac81ea6ed74e3dd52ad3531448d1',
+  'app-live.js':'37ad51af3ff08b8e08e048d8700bb41485154664',
   'app.html':'2ffe5f5527fd655b995c9823231536b443971005',
   'app.js':'72eb69d35fb9b24e60a019bf098dc9c95fbb7aba',
   'index.html':'6ca240fe5c3bd89ba2ff076d17ef3284906cb0c2',
   'login.html':'36c709083418f55d849fe6fd7eb78cc75cab0f5c',
   'login.js':'a0e9cd533257ce87a411cb35b5b5a442c25cca69',
   'styles.css':'4956151e3ff683ef06673a3c21462c2e97d018f9',
-  'portal-language.js':'dcc00d5bb54434cab960103819d6074941179c7b',
+  'portal-language.js':'b6783eec2b1d3a89e64321673bf8b7ec42410cbd',
   'exports.js':'a2639522119e67194113479088c6908ff8166dd6',
   'manifest.webmanifest':'25f5a43e8891ffb8ba8a5c95f8bd1ff344fb48a6',
   'assets/favicon-32.png':'0cd48a8af91bcc6f9290685df2c106a439389716',

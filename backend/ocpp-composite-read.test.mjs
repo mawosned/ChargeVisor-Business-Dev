@@ -117,7 +117,8 @@ test('Current diagnosis separates offered amps from imported phases and does not
     {measurand:'Current.Import',phase:'L3',value:'-3',unit:'A'},
     {measurand:'Current.Import',phase:'L3',value:'900',unit:'W'}]};
   assert.deepEqual(currentSample(row,now),{sampleMs:now,offeredA:16,importedA:{L1:6,L2:0}});
-  assert.equal(currentSample(row,now+121000),null);
+  assert.deepEqual(currentSample(row,now+154000),currentSample(row,now));
+  assert.equal(currentSample(row,now-31000),null);
   assert.equal(currentSample({timestamp:row.timestamp,sampledValue:[]},now),null);
   assert.equal(currentSample({...row,sampledValue:[row.sampledValue[1]]},now).offeredA,null);
 });

@@ -34,3 +34,9 @@ Aktuelle Übergabe: [docs/START-NEW-CHAT.md](docs/START-NEW-CHAT.md) und [docs/p
 - [Start eines neuen Chats](START-NEW-CHAT.md)
 
 Betriebsspezifische Zugangsdaten ausschließlich in genehmigten Secret-Stores. Bestehende alte private Dokumentation wird nicht pauschal veröffentlicht.
+
+## Local charging suspension and delayed telemetry (candidate, 2026-12-01)
+
+A physical connector reporting SuspendedEVSE already has energy delivery suspended. The control endpoint rejects an additional pause profile for that connector. Remote stop and release of an owned pause are still available. Current telemetry retains delayed samples with the sample timestamp. Event creation time records receipt and the diagnostic live query still checks both timestamps. The physical integration suite exercises local suspension, delayed phase currents and return to Charging within an open transaction. Real hardware verification is pending.
+
+The portal now labels station-reported suspension in German and English. An active locally suspended transaction offers explicit stop. Owned remote pause/resume and EV-side suspension retain their separate controls. Local candidate verification: 103 Node tests, 27 Chromium tests, the physical OCPP integration suite on disposable PostgreSQL, and two independent Python OCPP charging cycles with database checks passed. No production rollout or real hardware acceptance was performed.

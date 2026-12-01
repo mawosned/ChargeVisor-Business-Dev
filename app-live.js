@@ -66,7 +66,8 @@
     if(active?.remote_paused===true)return play()+stop();
     // An active but car-suspended transaction can be paused first, then
     // resumed or stopped. It must NOT display Play (backend would reject it).
-    if(active&&['Preparing','SuspendedEV','SuspendedEVSE'].includes(connectorStatus))return pause();
+    if(active&&connectorStatus==='SuspendedEVSE')return stop();
+    if(active&&['Preparing','SuspendedEV'].includes(connectorStatus))return pause();
     if(active)return stop(); // Stop is the safe recovery action for mismatched states.
     // Finishing can mean "car still plugged in after StopTransaction". Try
     // RemoteStart only on user request; the physical charger may reject it.
@@ -110,7 +111,7 @@
     : '';
   const luminaLedClass = c=>{
     if(c.disabled)return 'off';
-    if(!c.status||c.status==='Nicht verbunden'||c.status==='Verbunden'||c.status==='Unbekannt')return 'off';
+    if(!c.status||c.status==='Nicht verbunden'||c.status==='Verbunden'||c.status==='Durch Wallbox unterbrochen'||c.status==='Unbekannt')return 'off';
     if(c.status==='Offline')return 'error';
     if(/Fehler|Fault|Error|Defekt/i.test(c.status||''))return 'error';
     if(/Warnung|Problem|Suspicious/i.test(c.status||''))return 'warning';
@@ -121,7 +122,7 @@
       +'" role="img" aria-label="Lumina, Status '+esc(pointStatus(c))+'">'
       +'<img src="/assets/lumina-thumb.svg?v=2" alt="" loading="lazy"><span class="lumina-led" aria-hidden="true"></span></span>';
   const pointStatusLabel = c => c.disabled?'Stillgelegt':(c.status||'Unbekannt');
-  const statusIcon = (x,unconfirmed=false) => x==='Nicht verbunden'&&unconfirmed?'<span class="charge-symbol offline">×</span>':['Nicht verbunden','Verbunden'].includes(x)?'<span class="charge-symbol unknown">○</span>':x==='Stillgelegt'?'<span class="charge-symbol offline">⊘</span>':x==='Lädt'?'<span class="charge-symbol charging">'+boltIcon('status-bolt')+'</span>':x==='Offline'?'<span class="charge-symbol offline">×</span>'
+  const statusIcon = (x,unconfirmed=false) => x==='Nicht verbunden'&&unconfirmed?'<span class="charge-symbol offline">×</span>':['Nicht verbunden','Verbunden','Durch Wallbox unterbrochen'].includes(x)?'<span class="charge-symbol unknown">○</span>':x==='Stillgelegt'?'<span class="charge-symbol offline">⊘</span>':x==='Lädt'?'<span class="charge-symbol charging">'+boltIcon('status-bolt')+'</span>':x==='Offline'?'<span class="charge-symbol offline">×</span>'
     :/Fehler|Fault|Error|Defekt/i.test(x)?'<span class="charge-symbol offline">!</span>'
     :/Warnung|Problem|Suspicious/i.test(x)?'<span class="charge-symbol warning">!</span>'
      :x==='Pausiert'?'<span class="charge-symbol warning">'+controlIcon('pause')+'</span>':'<span class="charge-symbol ready">●</span>';
@@ -154,7 +155,8 @@
       case 'Available':return 'Bereit';
       case 'Faulted':return 'Fehler';
       case 'Unavailable':return 'Offline';
-      case 'SuspendedEVSE':case 'SuspendedEV':return activeCharge(point)?.remote_paused?'Pausiert':'Verbunden';
+      case 'SuspendedEVSE':return activeCharge(point)?.remote_paused?'Pausiert':'Durch Wallbox unterbrochen';
+      case 'SuspendedEV':return activeCharge(point)?.remote_paused?'Pausiert':'Verbunden';
       case 'Preparing':case 'Finishing':return 'Verbunden';
       default:return 'Verbunden';
     }

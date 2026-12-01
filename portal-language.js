@@ -52,7 +52,7 @@
     'Ladevorgänge ansehen ›':'View charging sessions ›', 'Noch keine Ladevorgänge.':'No charging sessions yet.',
     'Beginn':'Start', 'Nutzer':'User', 'Energie':'Energy', 'Betrag':'Amount', 'Beendet':'Ended', 'Aktiv':'Active',
     'Bereit':'Available', 'Verbunden':'Connected', 'Nicht verbunden':'Disconnected', 'Lädt':'Charging',
-    'Pausiert':'Paused', 'Warnung':'Warning', 'Fehler':'Fault', 'Stillgelegt':'Disabled', 'Nicht zugewiesen':'Unassigned',
+    'Durch Wallbox unterbrochen':'Suspended by the charging station', 'Pausiert':'Paused', 'Warnung':'Warning', 'Fehler':'Fault', 'Stillgelegt':'Disabled', 'Nicht zugewiesen':'Unassigned',
     'Standort oder Ladepunkt suchen …':'Search sites or charge points …',
     'Noch keine Standorte oder Ladepunkte vorhanden.':'No sites or charge points configured yet.',
     '+ Standort':'+ Site', '+ Ladestation':'+ Charging station', '+ Kunde':'+ Customer',

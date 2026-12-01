@@ -483,7 +483,10 @@ export function createOcppBridge(pool,env=process.env){
     ctx.controlling=true;
     try{
       const {rows:[tx]}=await pool.query(
-        'SELECT id,user_id,remote_paused FROM cv_ocpp_transactions WHERE tenant_id=$1 AND identity=$2 AND connector_id=$3 AND NOT simulated AND stopped_at IS NULL',
+        `SELECT t.id,t.user_id,t.remote_paused,c.status AS connector_status
+         FROM cv_ocpp_transactions t LEFT JOIN cv_ocpp_connector_live c
+           ON c.identity=t.identity AND c.tenant_id=t.tenant_id AND c.connector_id=t.connector_id
+         WHERE t.tenant_id=$1 AND t.identity=$2 AND t.connector_id=$3 AND NOT t.simulated AND t.stopped_at IS NULL`,
         [point.tenant_id,point.ocpp_identity,connector]);
       if(actor.role==='user'&&tx&&tx.user_id!==actor.id)return {code:403,error:'Dieser Ladevorgang gehört einem anderen Nutzer'};
       const id=Number(tx?.id);
@@ -508,6 +511,8 @@ export function createOcppBridge(pool,env=process.env){
       }else if(command==='stop'){
         [action,payload]=['RemoteStopTransaction',{transactionId:id}];
       }else if(command==='pause'&&tx){
+        if(tx.connector_status==='SuspendedEVSE')
+          return {code:409,error:'Die Wallbox meldet bereits eine Ladeunterbrechung'};
         newPauseRecord=(await rememberPauseProfile(ctx,id,connector)).rowCount>0;
         [action,payload]=['SetChargingProfile',{connectorId:connector,csChargingProfiles:{
           chargingProfileId:id,transactionId:id,stackLevel:0,chargingProfilePurpose:'TxProfile',
