@@ -1034,10 +1034,10 @@ test('Superadmin can recover an inconsistent owned pause in existing technical d
   const structure=mockOverview(A,'individual');
   structure.stations[0].is_simulator=false;
   await page.route('**/api/structure/overview?**',route=>route.fulfill({json:structure}));
-  let paused=true,commands=[];
+  let paused=true,status='Charging',commands=[];
   await page.route('**/api/ocpp/live?**',route=>route.fulfill({json:{
     live:[{station_id:STATION,identity:'cvci000001',connected:true}],
-    connectors:[{station_id:STATION,identity:'cvci000001',connector_id:1,status:'Charging',
+    connectors:[{station_id:STATION,identity:'cvci000001',connector_id:1,status,
       power_w:1320,power_updated_at:new Date().toISOString()}],
     transactions:[{point_id:POINT,remote_paused:paused}]
   }}));
@@ -1080,6 +1080,14 @@ test('Superadmin can recover an inconsistent owned pause in existing technical d
   await expect(recovery).toHaveCount(0);
   await expect(row.locator('.cv-point-controls button')).toHaveCount(1);
   await expect(row.getByRole('button',{name:'Ladevorgang pausieren'})).toBeVisible();
+  status='SuspendedEVSE';
+  await page.reload();
+  await page.locator('#nav [data-page="sites"]').click();
+  await expect(row.locator('.cv-point-status')).toContainText('Durch Wallbox unterbrochen');
+  await expect(row.locator('.cv-point-controls button')).toHaveCount(1);
+  await expect(row.getByRole('button',{name:'Ladevorgang stoppen'})).toBeVisible();
+  expect(commands).toHaveLength(1);
+
 });
 
 

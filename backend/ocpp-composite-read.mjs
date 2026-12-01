@@ -48,7 +48,7 @@ export function diagnosticConfig(reply){
 }
 export function currentSample(row,received=Date.now()){
   const time=typeof row?.timestamp==='string'?Date.parse(row.timestamp):NaN;
-  if(!Number.isFinite(time)||time<received-120000||time>received+30000)return null;
+  if(!Number.isFinite(time)||time>received+30000)return null;
   let offeredA=null;const importedA={};
   for(const s of (Array.isArray(row?.sampledValue)?row.sampledValue:[]).slice(0,16)){
     if(!s||s.format==='SignedData'||typeof s.value!=='string'||!s.value.trim()||

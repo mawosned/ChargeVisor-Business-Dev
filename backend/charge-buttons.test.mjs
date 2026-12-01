@@ -47,7 +47,7 @@ test('Backend-paused suspended transaction shows Play and Stop, never Pause',()=
 });
 
 test('EV-suspended but not remotely paused session cannot show a fake Play',()=>{
-  for(const status of ['SuspendedEV','SuspendedEVSE','Preparing']){
+  for(const status of ['SuspendedEV','Preparing']){
     assert.deepEqual(buttons(rendered({ocppStatus:status,active:true}).html),['pause']);
   }
 });
@@ -69,4 +69,11 @@ test('Read-only diagnostic is an explicit Superadmin action and never runs from 
   assert.match(js,/\/api\/ocpp\/composite-schedule/);
   const poll=js.substring(js.indexOf('async function pollLive()'),js.indexOf('async function init()'));
   assert.doesNotMatch(poll,/readCompositeSchedule|composite-schedule/);
+});
+
+test('Local suspension permits explicit stop and normal controls return when charging resumes',()=>{
+  const local=rendered({ocppStatus:'SuspendedEVSE',active:true});
+  assert.equal(local.status,'Durch Wallbox unterbrochen');
+  assert.deepEqual(buttons(local.html),['stop']);
+  assert.deepEqual(buttons(rendered({ocppStatus:'Charging',active:true}).html),['pause']);
 });

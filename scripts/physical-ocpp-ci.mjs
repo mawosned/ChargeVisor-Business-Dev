@@ -290,6 +290,22 @@ try{
   const tx=(await call(resumed,'StartTransaction',{connectorId:1,idTag:remote.idTag,meterStart:3000,timestamp:remoteAt}))[2].transactionId;
   assert.ok(tx>0);
   await post(control,admin.cookie,{pointId:connector,command:'reset'},409);
+  // A local phase switch can suspend and resume energy flow in the same transaction.
+  await call(resumed,'StatusNotification',{connectorId:1,status:'SuspendedEVSE',errorCode:'NoError'});
+  await post(control,admin.cookie,{pointId:connector,command:'pause'},409);
+  const oldSample=new Date(Date.now()-154000).toISOString();
+  await call(resumed,'MeterValues',{connectorId:1,transactionId:tx,meterValue:[
+    {timestamp:oldSample,sampledValue:[
+      {measurand:'Current.Offered',unit:'A',value:'6'},
+      {measurand:'Current.Import',phase:'L1',unit:'A',value:'5.9'},
+      {measurand:'Current.Import',phase:'L2',unit:'A',value:'0'},
+      {measurand:'Current.Import',phase:'L3',unit:'A',value:'0'}]}]});
+  const stored=await pool.query(`SELECT payload->'currentTelemetry' AS reading FROM cv_ocpp_events
+    WHERE identity=$1 AND action='MeterValues' ORDER BY id DESC LIMIT 1`,[credentials.identity]);
+  assert.deepEqual(stored.rows[0].reading,{sampleMs:Date.parse(oldSample),offeredA:6,importedA:{L1:5.9,L2:0,L3:0}});
+  const localPause=await pool.query('SELECT stopped_at,remote_paused FROM cv_ocpp_transactions WHERE id=$1',[tx]);
+  assert.deepEqual(localPause.rows[0],{stopped_at:null,remote_paused:false});
+  await call(resumed,'StatusNotification',{connectorId:1,status:'Charging',errorCode:'NoError'});
   const pause=await command('pause','SetChargingProfile');
   assert.equal(pause.csChargingProfiles.chargingSchedule.chargingSchedulePeriod[0].limit,0);
   const live=await request('/api/ocpp/live',{cookie:admin.cookie});
