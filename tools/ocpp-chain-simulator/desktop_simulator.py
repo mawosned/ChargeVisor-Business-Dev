@@ -125,6 +125,18 @@ class InteractiveMaster(ChainMaster):
         finally:
             point["busy"] = False
 
+    async def local_settings(self, connector, phases, amps, suspend, ceiling):
+        point = self.points[connector]
+        require(point["tx"] is not None, "Zuerst am gewählten Connector eine Testladung starten.")
+        previous = point.get("local_model")
+        old_phases = previous[0] if previous else self.limits.phases
+        require(phases in (1, 3) and amps in (6, 13), "Ungültige lokale Vorgabe")
+        if phases != old_phases and point["status"] != "SuspendedEVSE":
+            raise ValueError("Vor dem Phasenwechsel lokal pausieren und auf SuspendedEVSE warten.")
+        point["local_model"] = (phases, amps, suspend, ceiling)
+        self.event("log", f"Connector {connector}: lokale Simulation {phases} Ph., {amps} A, "
+                   f"Pause={suspend}, modellierte 6-A-Grenze={ceiling}; wirksam beim nächsten Messintervall.")
+
     async def send_meter_values(self, connector):
         point = self.points[connector]
         try:
@@ -132,8 +144,18 @@ class InteractiveMaster(ChainMaster):
                 interval = int(self.config["MeterValueSampleInterval"])
                 await asyncio.sleep(interval)
                 forced = point["forced_status"]
-                power_w = self.limits.effective(connector, self.active_transactions())
-                minimum_w = 6 * self.limits.voltage * self.limits.phases
+                model = point.get("local_model")
+                phases = model[0] if model else self.limits.phases
+                power_w = self.limits.effective(connector, self.active_transactions(), active_phases=phases)
+                if model:
+                    phases, requested, suspended, ceiling = model
+                    # Keep the existing watts budget and respect per-phase OCPP amp limits.
+                    power_w = min(power_w, self.limits.voltage * phases *
+                                  min(requested, 6 if ceiling else requested))
+                    if suspended and not forced:
+                        forced = "SuspendedEVSE"
+                minimum_w = 6 * self.limits.voltage * phases
+                offered = round(power_w / (self.limits.voltage * phases), 2)
                 if forced in ("SuspendedEV", "SuspendedEVSE", "Faulted", "Unavailable"):
                     power_w = 0
                     target = forced
@@ -145,6 +167,13 @@ class InteractiveMaster(ChainMaster):
                 if point["status"] != target:
                     await self.set_status(connector, target,
                                           "OtherError" if target == "Faulted" else "NoError")
+                amps = round(power_w / (self.limits.voltage * phases), 2)
+                phase_samples = []
+                if model:
+                    phase_samples = [{"value": str(0 if target == "SuspendedEVSE" else offered), "measurand": "Current.Offered", "unit": "A"}]
+                    phase_samples.extend({"value": str(amps if i <= phases else 0),
+                                          "measurand": "Current.Import", "phase": f"L{i}", "unit": "A"}
+                                         for i in range(1, 4))
                 point["meter"] += round(power_w * interval / 3600)
                 await self.call(call.MeterValues(
                     connector_id=connector, transaction_id=point["tx"],
@@ -153,9 +182,9 @@ class InteractiveMaster(ChainMaster):
                          "measurand": "Energy.Active.Import.Register", "unit": "Wh"},
                         {"value": str(round(power_w)),
                          "measurand": "Power.Active.Import", "unit": "W"},
-                        {"value": str(round(power_w / (self.limits.voltage *
-                                                   self.limits.phases), 2)),
+                        {"value": str(amps),
                          "measurand": "Current.Import", "unit": "A"},
+                        *phase_samples,
                     ]}]
                 ))
                 self.event("meter", connector, point["meter"], round(power_w))
@@ -181,6 +210,7 @@ class InteractiveMaster(ChainMaster):
             ))
             self.event("log", f"Connector {connector}: transaction #{point['tx']} stopped")
             point["tx"] = None
+            point.pop("local_model", None)
             self.limits.transaction_stopped(connector)
             await self.set_status(connector, "Finishing")
             self.event("point", connector, "Finishing")
@@ -519,7 +549,7 @@ class SimulatorApp(tk.Tk):
         soak.pack(fill="x", pady=(0, 8))
         ttk.Label(soak, text="Testdauer").pack(side="left", padx=(0, 5))
         ttk.Combobox(soak, textvariable=self.soak_minutes_var, width=7,
-                     state="readonly", values=["5", "30", "120"]).pack(side="left")
+                     state="readonly", values=["5", "30", "120", "1440"]).pack(side="left")
         ttk.Label(soak, text="Minuten").pack(side="left", padx=(3, 10))
         self.start_soak_button = ttk.Button(soak, text="Automatischen Test starten",
                                             command=self._start_soak, state="disabled")
@@ -563,6 +593,18 @@ class SimulatorApp(tk.Tk):
                      ).grid(row=2, column=1, columnspan=2, sticky="w", pady=5)
         ttk.Button(advanced, text="Alle starten", command=self._start_all).grid(row=2, column=3, padx=4)
         ttk.Button(advanced, text="Alle stoppen", command=self._stop_all).grid(row=2, column=4, padx=4)
+        local = ttk.LabelFrame(root, text="Lokale Modbus-Steuerung simulieren · gewählter Connector", padding=5)
+        local.pack(fill="x")
+        self.local_phases = tk.IntVar(value=3)
+        self.local_amps = tk.IntVar(value=13)
+        self.local_pause = tk.BooleanVar()
+        self.local_ceiling = tk.BooleanVar()
+        for label, variable, values in [("Phasen", self.local_phases, (1, 3)), ("Ampere", self.local_amps, (6, 13))]:
+            ttk.Label(local, text=label).pack(side="left")
+            ttk.Combobox(local, textvariable=variable, values=values, state="readonly", width=4).pack(side="left")
+        ttk.Checkbutton(local, text="Lokal pausiert", variable=self.local_pause).pack(side="left")
+        ttk.Checkbutton(local, text="6-A-Profil nachbilden", variable=self.local_ceiling).pack(side="left")
+        ttk.Button(local, text="Übernehmen", command=self._apply_local_settings).pack(side="left")
         ttk.Label(root, text="Virtuelle Ladepunkte", font=("Segoe UI", 11, "bold")).pack(anchor="w")
         self.points_container = ttk.Frame(root)
         self.points_container.pack(fill="x", pady=(6, 12))
@@ -705,6 +747,14 @@ class SimulatorApp(tk.Tk):
 
     async def _apply_site(self, kw):
         self.ocpp_master.set_site_limit(kw)
+
+    def _apply_local_settings(self):
+        connector = self.connector_var.get()
+        if not self.connected or not self.ocpp_master or connector not in self.ocpp_master.points:
+            messagebox.showerror("Modbus-Simulation", "Zuerst verbinden und einen Testconnector wählen.")
+            return
+        self._schedule(self.ocpp_master.local_settings(connector, self.local_phases.get(),
+                       self.local_amps.get(), self.local_pause.get(), self.local_ceiling.get()))
 
     def _inject_state(self):
         if not self.connected or not self.ocpp_master:

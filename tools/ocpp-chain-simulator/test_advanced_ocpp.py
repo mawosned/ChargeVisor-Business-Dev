@@ -123,3 +123,34 @@ class AdvancedOcppTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class LocalPhaseControls(unittest.IsolatedAsyncioTestCase):
+    async def test_one_connector_same_transaction_through_local_changes(self):
+        master = InteractiveMaster("fixture", None, 2, lambda *args: None)
+        point = master.points[1]
+        point.update(tx=101, status="Charging")
+        master.config["MeterValueSampleInterval"] = "0"
+        frames = []
+        async def receive(frame):
+            if isinstance(frame, call.MeterValues):
+                frames.append(frame)
+                raise asyncio.CancelledError
+        master.call = receive
+        for phases, amps, pause, cap, status, currents in [
+            (3, 13, False, False, "Charging", [13, 13, 13]),
+            (3, 13, True, False, "SuspendedEVSE", [0, 0, 0]),
+            (1, 13, False, False, "Charging", [13, 0, 0]),
+            (1, 13, False, True, "Charging", [6, 0, 0]),
+            (1, 6, True, False, "SuspendedEVSE", [0, 0, 0]),
+            (3, 6, False, False, "Charging", [6, 6, 6]),
+        ]:
+            await master.local_settings(1, phases, amps, pause, cap)
+            with self.assertRaises(asyncio.CancelledError):
+                await master.send_meter_values(1)
+            frame = frames[-1]
+            self.assertEqual(frame.transaction_id, 101)
+            self.assertEqual(point["status"], status)
+            samples = frame.meter_value[0]["sampledValue"]
+            self.assertEqual([float(s["value"]) for s in samples if "phase" in s], currents)
+            self.assertEqual(float(next(s["value"] for s in samples if s["measurand"] == "Current.Offered")), max(currents))
+            self.assertNotIn("local_model", master.points[2])

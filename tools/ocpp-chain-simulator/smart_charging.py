@@ -109,7 +109,7 @@ class ChargingProfileModel:
             del self.profiles[key]
         return "Accepted" if removed else "Unknown"
 
-    def _value_w(self, record, elapsed_s, connector):
+    def _value_w(self, record, elapsed_s, connector, active_phases=None):
         p = record["profile"]
         schedule = p["charging_schedule"]
         now_epoch = datetime.now(timezone.utc).timestamp()
@@ -143,15 +143,15 @@ class ChargingProfileModel:
             return None
         limit = float(current["limit"])
         if schedule["charging_rate_unit"] == "A":
-            limit *= self.voltage * current.get("number_phases", self.phases)
+            limit *= self.voltage * min(current.get("number_phases", self.phases), active_phases or self.phases)
         return limit
 
-    def effective(self, connector, active_transactions, elapsed=None):
+    def effective(self, connector, active_transactions, elapsed=None, active_phases=None):
         """Watts for an active connector; ChargePointMax is shared, not per-point."""
         if not 1 <= connector <= self.count:
             raise ValueError("Invalid connector")
         connected = max(1, len(active_transactions))
-        point_limits = [float(self.nominal_w)]
+        point_limits = [float(self.nominal_w) * (active_phases or self.phases) / self.phases]
         shared_limits = []
         if self.site_limit_kw is not None:
             shared_limits.append(self.site_limit_kw * 1000)
@@ -171,7 +171,7 @@ class ChargingProfileModel:
                 possible = False
             if not possible:
                 continue
-            value = self._value_w(record, elapsed, connector)
+            value = self._value_w(record, elapsed, connector, active_phases)
             if value is None:
                 continue
             if purpose == "ChargePointMaxProfile":
