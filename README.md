@@ -375,3 +375,7 @@ Unter `/login` gibt es nun eine echte PostgreSQL-basierte Backend-/Login-Impleme
 
 **Wichtig:** Die Anmeldung ist derzeit nicht aktiviert, weil eine dedizierte ChargeVisor-Datenbank fehlt; wir verwenden nicht heimlich die BLITZ-Staging-Datenbank. Siehe [Auth Setup und Grenzen](docs/auth-foundation.md).
 
+
+### BLiTZ consumer integration (feature branch)
+
+The optional mobile API uses the existing OCPP bridge and database. The API contract, device activation flow, test fixture and hardware qualification gates are documented in [BLiTZ app integration](docs/BLITZ-APP-INTEGRATION.md). Start the disposable integration fixture with the instructions in that guide.

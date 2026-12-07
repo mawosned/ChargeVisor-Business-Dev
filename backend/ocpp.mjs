@@ -1,3 +1,4 @@
+import {additionalReadings} from './blitz/telemetry.mjs';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
 import {verifyPassword} from './auth.mjs';
@@ -162,11 +163,30 @@ export function createOcppBridge(pool,env=process.env){
     const fail=(code,msg)=>{if(ctx.ws.readyState===WebSocket.OPEN)ctx.ws.send(JSON.stringify([4,c.id,code,msg,{}]));};
     try{
       const p=c.payload;
+      if(ctx.blitz && !ctx.blitz.owned_at){
+        const eligible=(await pool.query(`SELECT d.owned_at FROM blitz_devices d JOIN blitz_provisioning p ON p.device_id=d.id
+          WHERE d.id=$1 AND p.id=$2 AND NOT d.blocked AND (p.state='completed' OR (p.state='pending' AND p.expires_at>now()))`,
+          [ctx.blitz.id,ctx.blitz.provisioning_id])).rows[0];
+        if(!eligible){ctx.ws.close(1008,'Provisioning expired');return;}
+        ctx.blitz.owned_at=eligible.owned_at;
+        if(!eligible.owned_at && !['BootNotification','Heartbeat','StatusNotification'].includes(c.action)){
+          fail('SecurityError','Activation pending');return;
+        }
+      }
       switch(c.action){
       case 'BootNotification': {
         if(!p.chargePointVendor||!p.chargePointModel){fail('FormationViolation','Hersteller oder Modell fehlen');return;}
         const vendor=String(p.chargePointVendor).slice(0,120),model=String(p.chargePointModel).slice(0,120),firmware=String(p.firmwareVersion||'').slice(0,120);
         await state(ctx,{action:c.action,vendor,model,firmware});await event(ctx,c.action,{vendor,model,firmware});
+        if(ctx.blitz){
+          await pool.query("UPDATE blitz_devices SET capabilities='{}',verified_firmware=NULL WHERE id=$1 AND verified_firmware IS NOT NULL AND verified_firmware IS DISTINCT FROM $2",[ctx.blitz.id,firmware]);
+        }
+        if(ctx.blitz && !ctx.blitz.owned_at){
+          const serial=p.chargePointSerialNumber||p.chargeBoxSerialNumber;
+          if(serial && serial!==ctx.blitz.serial){reply({status:'Rejected',currentTime:now(),interval:60});return;}
+          await pool.query("UPDATE blitz_provisioning SET boot_at=now() WHERE id=$1 AND state='pending' AND expires_at>now()",[ctx.blitz.provisioning_id]);
+          ctx.blitzProvisionId=ctx.blitz.provisioning_id;
+        }
         await firmwareManager.observeBoot(ctx,firmware);
         reply({status:'Accepted',currentTime:now(),interval:60});return;
       }
@@ -186,7 +206,7 @@ export function createOcppBridge(pool,env=process.env){
       case 'MeterValues': {
         const connectorId=Number(p.connectorId);
         if(!Number.isInteger(connectorId)||connectorId<0||connectorId>128){fail('PropertyConstraintViolation','Ungültiger Connector');return;}
-        let energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null,currentTelemetry=null;
+        let peakPowerW=null,energyWh=null,powerW=null,livePowerW=null,powerAt=null,powerSampleMs=null,currentTelemetry=null;
         for(const row of (Array.isArray(p.meterValue)?p.meterValue:[]).slice(-3)){
           const currents=currentSample(row);
           if(currents&&(!currentTelemetry||currents.sampleMs>=currentTelemetry.sampleMs))currentTelemetry=currents;
@@ -211,6 +231,7 @@ export function createOcppBridge(pool,env=process.env){
             if(Number.isFinite(sum))rowPower=sum;
           }
           if(rowPower!==null){
+            peakPowerW=peakPowerW===null?rowPower:Math.max(peakPowerW,rowPower);
             powerW=rowPower; // preserve the existing raw event representation
             const stamp=typeof row?.timestamp==='string'?Date.parse(row.timestamp):NaN;
             const received=Date.now();
@@ -227,10 +248,13 @@ export function createOcppBridge(pool,env=process.env){
         if(!ctx.simulated&&!await physical.sample(ctx,p,energyWh)){
           fail('PropertyConstraintViolation','Unbekannte Transaktion für diesen Connector');return;
         }
+        if(ctx.blitz && Number.isSafeInteger(p.transactionId) && powerW!==null){
+          await pool.query('UPDATE blitz_session_details x SET peak_w=GREATEST(x.peak_w,$3) FROM cv_ocpp_transactions t WHERE t.id=x.transaction_id AND t.identity=$1 AND t.id=$2',[ctx.identity,p.transactionId,peakPowerW]);
+        }
         // Only connector 0 may supply an explicit station-level reading.
         await state(ctx,{action:c.action,energyWh,powerW:connectorId===0?livePowerW:null});
         if(connectorId>0)await connectorState(ctx,connectorId,{energyWh,powerW:livePowerW,powerAt});
-        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs,...(currentTelemetry?{currentTelemetry}:{})});
+        await event(ctx,c.action,{connectorId,energyWh,powerW,powerSampleMs,...(ctx.blitz?{blitzReadings:additionalReadings(p.meterValue)}:{}),...(currentTelemetry?{currentTelemetry}:{})});
         reply({});return;
       }
       case 'Authorize': {
@@ -474,7 +498,7 @@ export function createOcppBridge(pool,env=process.env){
       return {code:502,error:'Wallbox meldet keinen auswertbaren OCPP-Ladeplan'};
     }finally{ctx.advancedInProgress=false;}
   }
-  async function control(point,actor,command){
+  async function control(point,actor,command,amps){
     const ctx=active.get(point.ocpp_identity);
     if(!ctx||ctx.tenantId!==point.tenant_id||ctx.stationId!==point.station_id||ctx.simulated||
        ctx.ws.readyState!==WebSocket.OPEN)return {code:409,error:'Die Wallbox ist offline'};
@@ -489,9 +513,15 @@ export function createOcppBridge(pool,env=process.env){
          WHERE t.tenant_id=$1 AND t.identity=$2 AND t.connector_id=$3 AND NOT t.simulated AND t.stopped_at IS NULL`,
         [point.tenant_id,point.ocpp_identity,connector]);
       if(actor.role==='user'&&tx&&tx.user_id!==actor.id)return {code:403,error:'Dieser Ladevorgang gehört einem anderen Nutzer'};
+      if(actor.expectedTransaction && String(tx?.id)!==String(actor.expectedTransaction))return {code:409,error:'Transaction changed'};
+      if(actor.scheduleEnd && tx)return {code:409,error:'Transaction already active'};
       const id=Number(tx?.id);
       let action,payload,paused,newPauseRecord=false;
-      if(command==='reset'){
+      if(command==='unlock' && ctx.blitz){
+        if(tx)return {code:409,error:'Active transaction'};
+        const reply=await sendCommand(ctx,'UnlockConnector',{connectorId:connector},{raw:true});
+        return reply.ok && reply.response.status==='Unlocked'?{code:200,status:'Unlocked'}:{code:409,status:reply.response?.status??reply.error};
+      }else if(command==='reset'){
         const busy=await pool.query('SELECT 1 FROM cv_ocpp_transactions WHERE identity=$1 AND NOT simulated AND stopped_at IS NULL LIMIT 1',[ctx.identity]);
         if(busy.rowCount)return {code:409,error:'Vor dem Neustart alle Ladevorgänge beenden'};
         [action,payload]=['Reset',{type:'Soft'}];
@@ -504,10 +534,21 @@ export function createOcppBridge(pool,env=process.env){
           return {code:409,error:'Die Wallbox meldet keinen startfähigen Anschluss'};
         if(!ctx.remoteStart?.startedAt&&ctx.remoteStart?.expires>Date.now())return {code:409,error:'Ein Startbefehl wartet auf die Wallbox'};
         const tag='CVR-'+randomBytes(8).toString('hex');
-        ctx.remoteStart={tag,expires:Date.now()+90000,connector,pointId:point.id,actorId:actor.id,userId:actor.role==='user'?actor.id:null};
+        ctx.remoteStart={tag,expires:Date.now()+90000,connector,pointId:point.id,actorId:actor.id,blitzInstallation:actor.blitzInstallation,blitzCommandId:actor.blitzCommandId,userId:actor.role==='user'?actor.id:null};
         [action,payload]=['RemoteStartTransaction',{connectorId:connector,idTag:tag}];
+        if(ctx.blitz && actor.scheduleEnd){
+          const duration=Math.floor((actor.scheduleEnd-Date.now())/1000);
+          if(duration<=0){ctx.remoteStart=null;return {code:409,error:'Schedule expired'};}
+          payload.chargingProfile={chargingProfileId:2147483646,stackLevel:0,chargingProfilePurpose:'TxProfile',
+            chargingProfileKind:'Absolute',chargingSchedule:{startSchedule:now(),chargingRateUnit:'A',chargingSchedulePeriod:[{startPeriod:0,limit:amps},{startPeriod:duration,limit:0}]}};
+        }
       }else if(!tx||!Number.isSafeInteger(id)||id>2147483647){
         return {code:409,error:'Kein aktiver Ladevorgang an diesem Ladepunkt'};
+      }else if(command==='current-limit' && ctx.blitz && Number.isInteger(amps)){
+        [action,payload]=['SetChargingProfile',{connectorId:connector,csChargingProfiles:{
+          chargingProfileId:2147483647,transactionId:id,stackLevel:0,chargingProfilePurpose:'TxProfile',
+          chargingProfileKind:'Relative',chargingSchedule:{chargingRateUnit:'A',chargingSchedulePeriod:[{startPeriod:0,limit:amps}]}
+        }}];
       }else if(command==='stop'){
         [action,payload]=['RemoteStopTransaction',{transactionId:id}];
       }else if(command==='pause'&&tx){
@@ -528,7 +569,7 @@ export function createOcppBridge(pool,env=process.env){
         if(action==='SetChargingProfile'&&newPauseRecord&&!tx.remote_paused&&['Rejected','NotSupported'].includes(status))
           await pool.query('DELETE FROM cv_ocpp_owned_pause_profiles WHERE transaction_id=$1 AND identity=$2 AND tenant_id=$3 AND connector_id=$4',[id,ctx.identity,ctx.tenantId,connector]);
         if(action==='RemoteStartTransaction')ctx.remoteStart=null;
-        return {code:409,error:status==='Timeout'?'Die Wallbox antwortet nicht':'Die Wallbox hat den Befehl nicht bestätigt ('+status+')'};
+        return {code:409,status,error:status==='Timeout'?'Die Wallbox antwortet nicht':'Die Wallbox hat den Befehl nicht bestätigt ('+status+')'};
       }
       if(paused!==undefined)
         await pool.query('UPDATE cv_ocpp_transactions SET remote_paused=$2 WHERE id=$1 AND stopped_at IS NULL',[tx.id,paused]);
@@ -551,7 +592,7 @@ export function createOcppBridge(pool,env=process.env){
     if(!validId(identity)||!String(req.headers['sec-websocket-protocol']||'').split(',').map(x=>x.trim()).includes('ocpp1.6'))return reject(socket,400);
     const a=parseBasic(req.headers.authorization);if(!a||a.id!==identity||!a.password)return reject(socket);
     try{
-      const r=await pool.query('SELECT c.tenant_id,c.station_id,c.password_hash,t.status,s.is_simulator FROM cv_ocpp_credentials c JOIN cv_stations s ON s.id=c.station_id AND s.tenant_id=c.tenant_id JOIN cv_tenants t ON t.id=c.tenant_id WHERE c.identity=$1 AND t.deleted_at IS NULL',[identity]);
+      const r=await pool.query('SELECT c.tenant_id,c.station_id,c.password_hash,t.status,s.is_simulator,to_jsonb(t)->>\'product\' AS product FROM cv_ocpp_credentials c JOIN cv_stations s ON s.id=c.station_id AND s.tenant_id=c.tenant_id JOIN cv_tenants t ON t.id=c.tenant_id WHERE c.identity=$1 AND t.deleted_at IS NULL',[identity]);
       if(!r.rowCount||r.rows[0].status!=='active')return reject(socket);
       const row=r.rows[0],remote=String(req.socket.remoteAddress||''),loopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(remote);
       const token=virtualTokens.get(identity);
@@ -560,12 +601,22 @@ export function createOcppBridge(pool,env=process.env){
       // provisioned test-station password. Simulation mode is tied to the
       // station's explicit is_simulator flag, never to a client-provided value.
       if(!localVirtual&&!await verifyPassword(a.password,row.password_hash))return reject(socket);
+      let blitz;
+      if(row.product==='blitz'){
+        if(env.CV_BLITZ_ENABLED!=='1')return reject(socket,403);
+        blitz=(await pool.query(`SELECT d.id,d.serial,d.owned_at,p.id AS provisioning_id,p.expires_at
+          FROM blitz_devices d JOIN cv_ocpp_credentials c ON c.identity=d.identity
+          LEFT JOIN blitz_provisioning p ON p.device_id=d.id AND p.state='pending' AND p.expires_at>now()
+          WHERE d.identity=$1 AND c.password_hash=$2 AND NOT d.blocked AND (d.owned_at IS NOT NULL OR p.id IS NOT NULL)`,
+          [identity,row.password_hash])).rows[0];
+        if(!blitz)return reject(socket,403);
+      }
       const simulated=!!row.is_simulator;
       if(req.headers['x-chargevisor-test-wallbox']==='1'&&!simulated)return reject(socket,403);
       if(localVirtual)virtualTokens.delete(identity);
       if(active.has(identity))return reject(socket,409);
       wss.handleUpgrade(req,socket,head,ws=>{
-        const ctx={ws,identity,tenantId:row.tenant_id,stationId:row.station_id,simulated};
+        const ctx={ws,identity,tenantId:row.tenant_id,stationId:row.station_id,simulated,blitz};
         active.set(identity,ctx);
         let queue=pool.query('UPDATE cv_ocpp_credentials SET last_connected_at=now() WHERE identity=$1 AND tenant_id=$2',
           [identity,ctx.tenantId]).then(()=>state(ctx,{action:'Connected'}))

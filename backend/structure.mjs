@@ -5,7 +5,7 @@ import {hashPassword} from './auth.mjs';
 
 // One random technical identity per OCPP connection, independent of tenant-facing names.
 // 10 easy-to-type characters, ~40 random bits, with a UNIQUE database constraint.
-const newOcppIdentity=()=>{
+export const newOcppIdentity=()=>{
   const alphabet='0123456789abcdefghjkmnpqrstvwxyz'; // 8 human-readable Crockford base32 chars
   const bytes=randomBytes(5);let bits=0n;
   for(const b of bytes)bits=(bits<<8n)|BigInt(b);
@@ -33,7 +33,7 @@ const wssBase=env=>{
     return url.href.replace(/\/+$/,'');
   }catch{return null;}
 };
-const endpoint=(env,identity)=>{
+export const endpoint=(env,identity)=>{
   const base=wssBase(env);
   return base?base+'/'+encodeURIComponent(identity):null;
 };
