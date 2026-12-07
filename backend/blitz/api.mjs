@@ -17,7 +17,7 @@ import {
 import { register, start, provisionAction } from "./provision.mjs";
 import { device, refresh, invite, accept, recover } from "./access.mjs";
 import { command, readCommand } from "./commands.mjs";
-import { history } from "./history.mjs";
+import { eraseHistory, history } from "./history.mjs";
 import { live } from "./telemetry.mjs";
 import { cards } from "./rfid.mjs";
 import { schedule, tick } from "./schedules.mjs";
@@ -432,6 +432,8 @@ export function createBlitzApi({ pool, bridge, getActor, env }) {
           method === "POST"
         )
           return invite(db, d, i, "owner");
+        if (parts.length === 3 && sub === "history" && method === "DELETE")
+          return eraseHistory(db, d, i, req.headers);
         if (sub === "access") {
           if (!extra && method === "GET")
             return {

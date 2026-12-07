@@ -1,4 +1,4 @@
-import { fail, uuid } from "./common.mjs";
+import { audit, digest, fail, uuid, validSecret } from "./common.mjs";
 
 // The same base query is used for reporting, pagination and exports.
 export async function history(db, actor, route, q) {
@@ -171,4 +171,47 @@ export async function history(db, actor, route, q) {
     items: rows.slice(0, limit),
     nextOffset: rows.length > limit ? offset + limit : null,
   };
+}
+
+export async function eraseHistory(db, d, actor, headers) {
+  const proof = headers["x-recovery-code"];
+  if (
+    headers["x-confirm-erasure"] !== "history" ||
+    !validSecret(proof) ||
+    !(
+      await db.query(
+        "SELECT 1 FROM blitz_devices WHERE id=$1 AND recovery_hash=$2",
+        [d.id, digest(proof)],
+      )
+    ).rowCount
+  )
+    fail(403, "ERASURE_PROOF_REQUIRED");
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [
+    "cv-ocpp-start:" + d.identity + ":1",
+  ]);
+  const scope = `FROM cv_ocpp_transactions t JOIN blitz_devices d ON t.tenant_id=d.tenant_id AND t.identity=d.identity
+    WHERE d.id=$1 AND t.id>d.history_after AND t.started_at>=d.owned_at`;
+  if (
+    (
+      await db.query(
+        "SELECT 1 " +
+          scope +
+          " AND (t.stopped_at IS NULL OR EXISTS (SELECT 1 FROM cv_ocpp_owned_pause_profiles p WHERE p.transaction_id=t.id)) LIMIT 1",
+        [d.id],
+      )
+    ).rowCount
+  )
+    fail(409, "TRANSACTION_BUSY");
+  await db.query(
+    "DELETE FROM blitz_session_details WHERE transaction_id IN (SELECT t.id " +
+      scope +
+      ")",
+    [d.id],
+  );
+  const deleted = await db.query(
+    "DELETE FROM cv_ocpp_transactions WHERE id IN (SELECT t.id " + scope + ")",
+    [d.id],
+  );
+  await audit(db, d.id, actor, "history_erase");
+  return { erasedSessions: deleted.rowCount };
 }

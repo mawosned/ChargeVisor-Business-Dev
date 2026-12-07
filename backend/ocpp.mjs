@@ -545,6 +545,9 @@ export function createOcppBridge(pool,env=process.env){
       }else if(!tx||!Number.isSafeInteger(id)||id>2147483647){
         return {code:409,error:'Kein aktiver Ladevorgang an diesem Ladepunkt'};
       }else if(command==='current-limit' && ctx.blitz && Number.isInteger(amps)){
+        const scheduled=await pool.query(`SELECT 1 FROM blitz_session_details x JOIN blitz_commands c ON c.id=x.command_id
+          WHERE x.transaction_id=$1 AND c.idem LIKE 'schedule/%'`,[id]);
+        if(scheduled.rowCount)return {code:409,status:'Rejected',error:'The scheduled profile owns this limit'};
         [action,payload]=['SetChargingProfile',{connectorId:connector,csChargingProfiles:{
           chargingProfileId:2147483647,transactionId:id,stackLevel:0,chargingProfilePurpose:'TxProfile',
           chargingProfileKind:'Relative',chargingSchedule:{chargingRateUnit:'A',chargingSchedulePeriod:[{startPeriod:0,limit:amps}]}
@@ -556,7 +559,7 @@ export function createOcppBridge(pool,env=process.env){
           return {code:409,error:'Die Wallbox meldet bereits eine Ladeunterbrechung'};
         newPauseRecord=(await rememberPauseProfile(ctx,id,connector)).rowCount>0;
         [action,payload]=['SetChargingProfile',{connectorId:connector,csChargingProfiles:{
-          chargingProfileId:id,transactionId:id,stackLevel:0,chargingProfilePurpose:'TxProfile',
+          chargingProfileId:id,transactionId:id,stackLevel:ctx.blitz?1:0,chargingProfilePurpose:'TxProfile',
           chargingProfileKind:'Relative',chargingSchedule:{chargingRateUnit:'A',chargingSchedulePeriod:[{startPeriod:0,limit:0}]}
         }}];
         paused=true;

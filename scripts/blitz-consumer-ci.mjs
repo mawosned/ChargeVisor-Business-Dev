@@ -74,7 +74,7 @@ async function api(
   });
   const data = await res.json();
   assert.equal(res.status, status, path + " " + JSON.stringify(data?.error));
-  observations.push({path,method,status,data});
+  observations.push({ path, method, status, data });
   return data;
 }
 const post = (p, b, t, status) => api(p, "POST", b, t, status);
@@ -373,6 +373,41 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
   assert((await api(dev + "/schedules")).items[0].nextExecution);
   await api(dev + "/schedules/" + sched.id, "DELETE");
   await tick(pool, { active: new Map() });
+  const dst = await post(dev + "/schedules", {
+    name: "Sunday clock change",
+    days: [7],
+    start: "02:15",
+    end: "03:05",
+    amps: 9,
+    timezone: "Europe/Berlin",
+    enabled: true,
+  });
+  const starts = [];
+  const clockBridge = {
+    active: new Map([[ocpp.username, { ws: { readyState: 1 } }]]),
+    async control(point, actor, action, amps) {
+      starts.push({ action, amps, end: actor.scheduleEnd });
+      return { code: 200, status: "Accepted" };
+    },
+  };
+  for (const utc of ["2026-03-29T00:15:05Z", "2026-03-29T01:15:05Z"])
+    await tick(pool, clockBridge, new Date(utc));
+  assert.equal(starts.length, 0);
+  for (const utc of ["2026-10-25T00:15:05Z", "2026-10-25T01:15:05Z"])
+    await tick(pool, clockBridge, new Date(utc));
+  assert.deepEqual(starts, [
+    { action: "start", amps: 9, end: new Date("2026-10-25T02:05:00Z") },
+  ]);
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT status FROM blitz_schedule_runs WHERE schedule_id=$1",
+        [dst.id],
+      )
+    ).rows[0].status,
+    "accepted",
+  );
+  await api(dev + "/schedules/" + dst.id, "DELETE");
   const recover = await post(
     "devices/recover",
     { serialNumber, recoveryCode: owner.recoveryCode },
@@ -411,9 +446,47 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
   await connect();
   await call("BootNotification", bootData);
   assert.equal((await api(dev + "/live")).online, true);
+  const erase = (status, credential, as = token) =>
+    api(dev + "/history", "DELETE", undefined, as, status, {
+      "X-Confirm-Erasure": "history",
+      "X-Recovery-Code": credential,
+    });
+  await erase(403, owner.recoveryCode);
+  await erase(404, next.recoveryCode, recover.accessToken);
+  await post(dev + "/rfid", { tag: "NEW-CARD", label: "New owner" });
+  const tx3 = (
+    await call("StartTransaction", {
+      idTag: "NEW-CARD",
+      connectorId: 1,
+      meterStart: 2200,
+      timestamp: stamp(),
+    })
+  ).transactionId;
+  assert(tx3 > 0);
+  await erase(409, next.recoveryCode);
+  await call("StopTransaction", {
+    transactionId: tx3,
+    meterStop: 2500,
+    timestamp: stamp(),
+  });
+  assert.equal((await erase(200, next.recoveryCode)).erasedSessions, 1);
+  assert.equal((await erase(200, next.recoveryCode)).erasedSessions, 0);
+  assert.equal((await api("sessions")).items.length, 0);
+  assert.equal(
+    (
+      await pool.query(
+        "SELECT id FROM cv_ocpp_transactions WHERE id=ANY($1::bigint[])",
+        [[tx, tx2]],
+      )
+    ).rowCount,
+    2,
+  );
   await post("auth/logout", {});
   await api(dev, "GET", undefined, token, 401);
-  execFileSync("python3",["scripts/blitz-contract-ci.py"],{input:JSON.stringify(observations),stdio:["pipe","inherit","inherit"]});
+  execFileSync("python3", ["scripts/blitz-contract-ci.py"], {
+    input: JSON.stringify(observations),
+    stdio: ["pipe", "inherit", "inherit"],
+  });
   console.log(
     "BLiTZ consumer HTTP, PostgreSQL, OCPP and export integration passed",
   );

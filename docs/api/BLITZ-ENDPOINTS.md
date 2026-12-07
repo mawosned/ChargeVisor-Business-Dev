@@ -30,6 +30,7 @@ Base path `/api/blitz/v1/`. The feature branch implements the following contract
 | POST | `chargers/{id}/commands/unlock` | Request unlock | Owner or Installer |
 | PUT | `chargers/{id}/current-limit` | Request current-limit | Owner or Member |
 | GET | `commands/{id}` | Check command outcome | Owner, Member or Viewer or Installer |
+| DELETE | `chargers/{id}/history` | Permanently erase completed sessions for the current ownership period | Owner with recovery proof and explicit confirmation |
 | GET | `sessions` | List sessions | Owner, Member or Viewer |
 | GET | `sessions/{transactionId}` | Read one charging session | Owner, Member or Viewer |
 | GET | `sessions/summary` | Summarize matching sessions | Owner, Member or Viewer |

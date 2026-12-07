@@ -919,6 +919,43 @@ paths:
       - COMMAND_PENDING
       - RATE_LIMITED
       - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/history:
+    delete:
+      summary: Erase completed charging sessions for the current ownership period
+      operationId: deleteChargerHistory
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: string, format: uuid}
+      - in: header
+        name: X-Recovery-Code
+        required: true
+        schema: {type: string, minLength: 43, maxLength: 43}
+      - in: header
+        name: X-Confirm-Erasure
+        required: true
+        schema: {type: string, const: history}
+      responses:
+        '200':
+          description: Removed transactions and their historical snapshots
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [erasedSessions]
+                properties:
+                  erasedSessions: {type: integer, minimum: 0}
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
   /api/blitz/v1/chargers/{id}/access:
     get:
       summary: List access grants

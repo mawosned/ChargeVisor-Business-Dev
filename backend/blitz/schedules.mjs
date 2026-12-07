@@ -117,17 +117,19 @@ export async function schedule(db, d, actor, method, id, b) {
   );
 }
 
-export async function tick(pool, bridge) {
-  const { rows } =
-    await pool.query(`SELECT s.*, d.identity,d.tenant_id,d.point_id,d.station_id,d.capabilities,d.installation_a,
+export async function tick(pool, bridge, instant = new Date()) {
+  const { rows } = await pool.query(
+    `SELECT s.*, d.identity,d.tenant_id,d.point_id,d.station_id,d.capabilities,d.installation_a,
     to_char(local_at,'YYYY-MM-DD') AS day, ((local_at::date+(CASE WHEN settings->>'end'<=settings->>'start' THEN 1 ELSE 0 END)
        +(settings->>'end')::time) AT TIME ZONE (settings->>'timezone')) AS ends_at
     FROM blitz_schedules s JOIN blitz_devices d ON d.id=s.device_id JOIN blitz_access a ON a.device_id=d.id AND a.installation_id=s.installation_id
-    CROSS JOIN LATERAL (SELECT now() AT TIME ZONE (settings->>'timezone') AS local_at) t
+    CROSS JOIN LATERAL (SELECT $1::timestamptz AT TIME ZONE (settings->>'timezone') AS local_at) t
     WHERE s.enabled AND NOT d.blocked AND a.role='owner'
     AND settings->'days' @> to_jsonb(extract(isodow FROM local_at)::int)
     AND settings->>'start'=to_char(local_at,'HH24:MI')
-    AND NOT EXISTS(SELECT 1 FROM blitz_schedule_runs r WHERE r.schedule_id=s.id AND r.local_day=local_at::date)`);
+    AND NOT EXISTS(SELECT 1 FROM blitz_schedule_runs r WHERE r.schedule_id=s.id AND r.local_day=local_at::date)`,
+    [instant],
+  );
   for (const s of rows) {
     const amps = s.settings.amps,
       id = randomUUID();
@@ -189,12 +191,14 @@ export async function tick(pool, bridge) {
     );
   }
   // Stop only the exact transaction acquired by this schedule, during its closing minute.
-  const endings =
-    await pool.query(`SELECT r.schedule_id,r.local_day,d.identity,d.point_id,d.station_id,d.tenant_id,x.transaction_id
+  const endings = await pool.query(
+    `SELECT r.schedule_id,r.local_day,d.identity,d.point_id,d.station_id,d.tenant_id,x.transaction_id
     FROM blitz_schedule_runs r JOIN blitz_session_details x ON x.command_id=r.command_id
     JOIN cv_ocpp_transactions t ON t.id=x.transaction_id AND t.stopped_at IS NULL
     JOIN blitz_schedules s ON s.id=r.schedule_id JOIN blitz_devices d ON d.id=s.device_id AND NOT d.blocked
-    WHERE r.status='accepted' AND r.ends_at<=now() AND r.ends_at>now()-interval '1 minute'`);
+    WHERE r.status='accepted' AND r.ends_at<=$1::timestamptz AND r.ends_at>$1::timestamptz-interval '1 minute'`,
+    [instant],
+  );
   for (const e of endings.rows) {
     const won = await pool.query(
       "UPDATE blitz_schedule_runs SET status='ending' WHERE schedule_id=$1 AND local_day=$2 AND status='accepted'",

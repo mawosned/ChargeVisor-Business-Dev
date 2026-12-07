@@ -135,6 +135,10 @@ export async function accept(db, req, id, code, transfer, env) {
       )
     )
       fail(409, "CHARGING_ACTIVE");
+    await db.query(
+      "UPDATE blitz_commands SET status='timeout',error='OUTCOME_UNKNOWN' WHERE device_id=$1 AND status='pending' AND created_at<now()-interval '30 seconds'",
+      [found.id],
+    );
     if (
       await one(
         db,
