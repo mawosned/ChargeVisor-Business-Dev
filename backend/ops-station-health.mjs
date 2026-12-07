@@ -14,7 +14,7 @@ export async function readStationHealth(pool,{staleSeconds=180}={}){
       'JOIN cv_stations s ON s.id=c.station_id AND s.tenant_id=c.tenant_id',
       'JOIN cv_tenants t ON t.id=c.tenant_id',
       'LEFT JOIN cv_ocpp_live l ON l.identity=c.identity AND l.tenant_id=c.tenant_id',
-      "WHERE s.is_simulator=false AND t.status='active' AND t.deleted_at IS NULL",
+      "WHERE s.is_simulator=false AND t.status='active' AND t.deleted_at IS NULL AND COALESCE(to_jsonb(t)->>'product','business')='business'",
       'ORDER BY t.name,s.name,c.identity LIMIT 2001'
     ].join(' ')),
     pool.query([

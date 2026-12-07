@@ -1,0 +1,4454 @@
+openapi: 3.1.0
+info:
+  title: BLiTZ Consumer API
+  version: 1.0.0-draft
+  description: Feature-branch contract. Enable only on an isolated test instance until
+    hardware approval.
+servers:
+- url: https://ocpp.chargevisor.de
+paths:
+  /api/blitz/v1/provisioning/start:
+    post:
+      summary: Start or resume onboarding
+      operationId: postProvisioningStart
+      description: Valid inventory activation proof. Generate provisioningSecret on
+        the phone and retain it across retries. Same credentials for 15 minutes. Supply
+        an existing access token to add a second charger.
+      security:
+      - {}
+      - MobileToken: []
+      parameters: []
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  provisioningId:
+                    type: string
+                    format: uuid
+                  chargerId:
+                    type: string
+                    format: uuid
+                  serialNumber:
+                    type: string
+                  ocpp:
+                    $ref: '#/components/schemas/Ocpp'
+                  status:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+                required:
+                - provisioningId
+                - chargerId
+                - serialNumber
+                - ocpp
+                - status
+                - expiresAt
+              example:
+                provisioningId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                chargerId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                serialNumber: SYNTHETIC-001
+                ocpp:
+                  host: ocpp.example.test
+                  path: /ocpp/blz-fixture
+                  port: 443
+                  wss: true
+                  username: blz-fixture
+                  password: example-only-not-a-real-password
+                status: awaiting_connection
+                expiresAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                serialNumber:
+                  type: string
+                activationCode:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: 256-bit random value, base64url without padding.
+                provisioningSecret:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: 256-bit random value, base64url without padding.
+              required:
+              - serialNumber
+              - activationCode
+              - provisioningSecret
+            example:
+              serialNumber: example
+              activationCode: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+              provisioningSecret: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      x-error-codes:
+      - POSSESSION_REQUIRED
+      - ACTIVATION_IN_PROGRESS
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/provisioning/{id}/status:
+    get:
+      summary: Status onboarding
+      operationId: getProvisioningIdStatus
+      description: One-time provisioning session proof. Pass the client-generated
+        provisioningSecret as bearer; completion requires an authenticated current
+        socket with a verified boot.
+      security:
+      - ProvisioningToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum:
+                    - awaiting_connection
+                    - boot_verified
+                    - completed
+                    - cancelled
+                  expiresAt:
+                    type: string
+                    format: date-time
+                required:
+                - status
+                - expiresAt
+              example:
+                status: awaiting_connection
+                expiresAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '410':
+          $ref: '#/components/responses/Error410'
+      x-error-codes:
+      - BOOT_REQUIRED
+      - PROVISIONING_NOT_FOUND
+      - PROVISIONING_EXPIRED
+      - PROVISIONING_CANCELLED
+      - ALREADY_ACTIVATED
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/provisioning/{id}/complete:
+    post:
+      summary: Complete onboarding
+      operationId: postProvisioningIdComplete
+      description: One-time provisioning session proof. Pass the client-generated
+        provisioningSecret as bearer; completion requires an authenticated current
+        socket with a verified boot.
+      security:
+      - ProvisioningToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: completed
+                  chargerId:
+                    type: string
+                    format: uuid
+                  installationId:
+                    type: string
+                    format: uuid
+                  recoveryCode:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{43}$
+                    description: 256-bit random value, base64url without padding.
+                  accessToken:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{43}$
+                    description: 256-bit random value, base64url without padding.
+                  refreshToken:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{43}$
+                    description: 256-bit random value, base64url without padding.
+                required:
+                - status
+                - chargerId
+                - installationId
+                - recoveryCode
+              example:
+                status: completed
+                chargerId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                installationId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                recoveryCode: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '410':
+          $ref: '#/components/responses/Error410'
+      x-error-codes:
+      - BOOT_REQUIRED
+      - PROVISIONING_NOT_FOUND
+      - PROVISIONING_EXPIRED
+      - PROVISIONING_CANCELLED
+      - ALREADY_ACTIVATED
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/provisioning/{id}/cancel:
+    post:
+      summary: Cancel onboarding
+      operationId: postProvisioningIdCancel
+      description: One-time provisioning session proof. Pass the client-generated
+        provisioningSecret as bearer; completion requires an authenticated current
+        socket with a verified boot.
+      security:
+      - ProvisioningToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    const: cancelled
+                required:
+                - status
+              example:
+                status: cancelled
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '410':
+          $ref: '#/components/responses/Error410'
+      x-error-codes:
+      - BOOT_REQUIRED
+      - PROVISIONING_NOT_FOUND
+      - PROVISIONING_EXPIRED
+      - PROVISIONING_CANCELLED
+      - ALREADY_ACTIVATED
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/auth/refresh:
+    post:
+      summary: Rotate both mobile tokens
+      operationId: postAuthRefresh
+      description: Valid refresh token. Single-flight. Previous tokens expire immediately.
+      security: []
+      parameters: []
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tokens'
+              example:
+                installationId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                accessToken: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                refreshToken: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                expiresIn: 1
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refreshToken:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: 256-bit random value, base64url without padding.
+              required:
+              - refreshToken
+            example:
+              refreshToken: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      x-error-codes:
+      - REFRESH_INVALID
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/auth/logout:
+    post:
+      summary: Revoke this installation session
+      operationId: postAuthLogout
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters: []
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/devices/recover:
+    post:
+      summary: Recover ownership and rotate credentials
+      operationId: postDevicesRecover
+      description: Device recovery code. Reprovision returned OCPP password over BLE.
+        Replace recovery code in secure storage.
+      security:
+      - {}
+      - MobileToken: []
+      parameters: []
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+              example:
+                installationId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                chargerId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                serialNumber:
+                  type: string
+                recoveryCode:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: 256-bit random value, base64url without padding.
+              required:
+              - serialNumber
+              - recoveryCode
+            example:
+              serialNumber: example
+              recoveryCode: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      x-error-codes:
+      - RECOVERY_INVALID
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers:
+    get:
+      summary: List accessible chargers
+      operationId: getChargers
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters: []
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Charger'
+                required:
+                - items
+              example:
+                items: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}:
+    get:
+      summary: Read charger
+      operationId: getChargersId
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Charger'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                serialNumber: example
+                name: example
+                model: example
+                maxCurrentA: 1
+                installationLimitA: 1
+                manufacturer: null
+                firmware: null
+                status: null
+                online: true
+                lastCommunication: null
+                maxPowerW: 1
+                role: owner
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    patch:
+      summary: Rename charger
+      operationId: patchChargersId
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                required:
+                - id
+                - name
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                name: example
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+              required:
+              - name
+            example:
+              name: example
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    delete:
+      summary: Leave shared charger
+      operationId: deleteChargersId
+      description: 'Member, Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - TRANSFER_OWNERSHIP_FIRST
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/share:
+    post:
+      summary: Create single-use share
+      operationId: postChargersIdShare
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                code: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                expiresAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role:
+                  type: string
+                  enum:
+                  - member
+                  - viewer
+              required:
+              - role
+            example:
+              role: member
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/ownership-transfer:
+    post:
+      summary: Create transfer invitation
+      operationId: postChargersIdOwnershipTransfer
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invite'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                code: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+                expiresAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/shares/{id}/accept:
+    post:
+      summary: Accept shares
+      operationId: postSharesIdAccept
+      description: 'Holder of a valid code. '
+      security:
+      - {}
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+              example:
+                installationId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                chargerId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: 256-bit random value, base64url without padding.
+              required:
+              - code
+            example:
+              code: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      x-error-codes:
+      - INVITATION_INVALID
+      - CHARGING_ACTIVE
+      - COMMAND_PENDING
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/ownership-transfers/{id}/accept:
+    post:
+      summary: Accept ownership-transfers
+      operationId: postOwnershipTransfersIdAccept
+      description: 'Holder of a valid code. '
+      security:
+      - {}
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Grant'
+              example:
+                installationId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                chargerId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: 256-bit random value, base64url without padding.
+              required:
+              - code
+            example:
+              code: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      x-error-codes:
+      - INVITATION_INVALID
+      - CHARGING_ACTIVE
+      - COMMAND_PENDING
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/history:
+    delete:
+      summary: Erase completed charging sessions for the current ownership period
+      operationId: deleteChargerHistory
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: string, format: uuid}
+      - in: header
+        name: X-Recovery-Code
+        required: true
+        schema: {type: string, minLength: 43, maxLength: 43}
+      - in: header
+        name: X-Confirm-Erasure
+        required: true
+        schema: {type: string, const: history}
+      responses:
+        '200':
+          description: Removed transactions and their historical snapshots
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [erasedSessions]
+                properties:
+                  erasedSessions: {type: integer, minimum: 0}
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+  /api/blitz/v1/chargers/{id}/access:
+    get:
+      summary: List access grants
+      operationId: getChargersIdAccess
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        installationId:
+                          type: string
+                          format: uuid
+                        role:
+                          type: string
+                          enum:
+                          - owner
+                          - member
+                          - viewer
+                          - installer
+                      required:
+                      - id
+                      - installationId
+                      - role
+                required:
+                - items
+              example:
+                items: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/access/{accessId}:
+    delete:
+      summary: Revoke delegated access
+      operationId: deleteChargersIdAccessAccessid
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: accessId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/live:
+    get:
+      summary: Read cached OCPP measurements
+      operationId: getChargersIdLive
+      description: Owner, Member or Viewer or Installer. W, Wh, A, V, °C and seconds.
+        Missing readings are null. Polling reads stored data. Current.Offered is station
+        telemetry, not proof of profile provenance.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Live'
+              example:
+                online: true
+                stale: true
+                status: null
+                firmware: null
+                errorCode: null
+                vendorErrorCode: null
+                transactionId: null
+                lastCommunication: null
+                measuredAt: null
+                powerMeasuredAt: null
+                currentsMeasuredAt: null
+                powerW: null
+                meterWh: null
+                sessionEnergyWh: null
+                durationSeconds: null
+                activePhases: null
+                currentL1A: null
+                currentL2A: null
+                currentL3A: null
+                voltageL1V: null
+                voltageL2V: null
+                voltageL3V: null
+                temperatureC: null
+                userLimitA: null
+                requestedLimitA: null
+                acceptedLimitA: null
+                confirmedLimitA: null
+                effectiveLimitA: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/commands/start:
+    post:
+      summary: Request start
+      operationId: postChargersIdCommandsStart
+      description: Owner or Member. Per installation and charger. Same key and input
+        return existing command. Check command status, including unsupported or offline.
+        No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/commands/stop:
+    post:
+      summary: Request stop
+      operationId: postChargersIdCommandsStop
+      description: Owner or Member. Per installation and charger. Same key and input
+        return existing command. Check command status, including unsupported or offline.
+        No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/commands/pause:
+    post:
+      summary: Request pause
+      operationId: postChargersIdCommandsPause
+      description: Owner or Member. Per installation and charger. Same key and input
+        return existing command. Check command status, including unsupported or offline.
+        No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/commands/resume:
+    post:
+      summary: Request resume
+      operationId: postChargersIdCommandsResume
+      description: Owner or Member. Per installation and charger. Same key and input
+        return existing command. Check command status, including unsupported or offline.
+        No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/commands/reset:
+    post:
+      summary: Request reset
+      operationId: postChargersIdCommandsReset
+      description: Owner or Installer. Per installation and charger. Same key and
+        input return existing command. Check command status, including unsupported
+        or offline. No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/commands/unlock:
+    post:
+      summary: Request unlock
+      operationId: postChargersIdCommandsUnlock
+      description: Owner or Installer. Per installation and charger. Same key and
+        input return existing command. Check command status, including unsupported
+        or offline. No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/current-limit:
+    put:
+      summary: Request current-limit
+      operationId: putChargersIdCurrentLimit
+      description: Owner or Member. Per installation and charger. Same key and input
+        return existing command. Check command status, including unsupported or offline.
+        No offline execution.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9._-]{8,100}$
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amps:
+                  type: integer
+                  minimum: 6
+                  maximum: 32
+              required:
+              - amps
+            example:
+              amps: 6
+      x-error-codes:
+      - IDEMPOTENCY_CONFLICT
+      - COMMAND_PENDING
+      - LIMIT_OUT_OF_RANGE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/commands/{id}:
+    get:
+      summary: Check command outcome
+      operationId: getCommandsId
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Command'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                action: example
+                status: pending
+                errorCode: null
+                requestedLimitA: null
+                createdAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/sessions:
+    get:
+      summary: List sessions
+      operationId: getSessions
+      description: Owner, Member or Viewer. Match session start in [from,to). Limit
+        1–100. Sort by start, then ID descending.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: query
+        required: false
+        name: chargerId
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        required: false
+        name: tagId
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        required: false
+        name: person
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: startType
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: status
+        schema:
+          type: string
+          enum:
+          - active
+          - completed
+      - in: query
+        required: false
+        name: timezone
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: period
+        schema:
+          type: string
+          enum:
+          - 7d
+          - 30d
+          - month
+          - year
+      - in: query
+        required: false
+        name: from
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        required: false
+        name: to
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        name: limit
+        schema:
+          type: integer
+          minimum: 1
+          default: 50
+      - in: query
+        name: offset
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Session'
+                  nextOffset:
+                    type:
+                    - integer
+                    - 'null'
+                required:
+                - items
+                - nextOffset
+              example:
+                items: []
+                nextOffset: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/sessions/{transactionId}:
+    get:
+      summary: Read one charging session
+      operationId: getSessionsTransactionid
+      description: 'Owner, Member or Viewer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: transactionId
+        required: true
+        schema:
+          type: string
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+              example:
+                transactionId: example
+                chargerId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                serialNumber: example
+                chargerName: example
+                startedAt: '2026-12-01T10:00:00Z'
+                endedAt: null
+                meterStartWh: null
+                meterStopWh: null
+                energyWh: null
+                durationSeconds: null
+                averagePowerW: null
+                peakPowerW: null
+                currency: null
+                stopReason: null
+                tagId: null
+                cardLabel: null
+                person: null
+                status: active
+                startType: app
+                pricePerKwh: null
+                cost: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/sessions/summary:
+    get:
+      summary: Summarize matching sessions
+      operationId: getSessionsSummary
+      description: Owner, Member or Viewer. Totals are separate per currency; unknown
+        prices are counted in unpricedSessions.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: query
+        required: false
+        name: chargerId
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        required: false
+        name: tagId
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        required: false
+        name: person
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: startType
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: status
+        schema:
+          type: string
+          enum:
+          - active
+          - completed
+      - in: query
+        required: false
+        name: timezone
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: period
+        schema:
+          type: string
+          enum:
+          - 7d
+          - 30d
+          - month
+          - year
+      - in: query
+        required: false
+        name: from
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        required: false
+        name: to
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        name: groupBy
+        schema:
+          type: string
+          enum:
+          - day
+          - week
+          - month
+          - year
+          - charger
+          - person
+          - rfid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      allOf:
+                      - $ref: '#/components/schemas/Totals'
+                      - type: object
+                        properties:
+                          bucket:
+                            type:
+                            - string
+                            - 'null'
+                        required:
+                        - bucket
+                  totals:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Totals'
+                required:
+                - items
+                - totals
+              example:
+                items: []
+                totals: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/sessions/export:
+    get:
+      summary: Export up to 2,000 matching sessions
+      operationId: getSessionsExport
+      description: 'Owner, Member or Viewer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: query
+        required: false
+        name: chargerId
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        required: false
+        name: tagId
+        schema:
+          type: string
+          format: uuid
+      - in: query
+        required: false
+        name: person
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: startType
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: status
+        schema:
+          type: string
+          enum:
+          - active
+          - completed
+      - in: query
+        required: false
+        name: timezone
+        schema:
+          type: string
+      - in: query
+        required: false
+        name: period
+        schema:
+          type: string
+          enum:
+          - 7d
+          - 30d
+          - month
+          - year
+      - in: query
+        required: false
+        name: from
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        required: false
+        name: to
+        schema:
+          type: string
+          format: date-time
+      - in: query
+        name: format
+        required: true
+        schema:
+          type: string
+          enum:
+          - csv
+          - xlsx
+          - pdf
+      responses:
+        '200':
+          description: Successful result
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '422':
+          description: More than 2000 sessions, narrow the date range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      x-error-codes:
+      - INVALID_FORMAT
+      - NARROW_EXPORT_PERIOD
+      - EXPORT_BUSY
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/rfid:
+    get:
+      summary: List authorized RFID cards
+      operationId: getChargersIdRfid
+      description: 'Owner, Member or Viewer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Card'
+                required:
+                - items
+              example:
+                items: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    post:
+      summary: Add a manual or learned card
+      operationId: postChargersIdRfid
+      description: Owner. Supply tag or captured learnId. Labels are snapshotted at
+        session start.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                label: example
+                person: null
+                enabled: true
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                person:
+                  type:
+                  - string
+                  - 'null'
+                tag:
+                  type: string
+                learnId:
+                  type: string
+                  format: uuid
+              required:
+              - label
+            example:
+              tag: TEST-001
+              label: Test card
+              person: Guest
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/rfid/{tagId}:
+    patch:
+      summary: Update card
+      operationId: patchChargersIdRfidTagid
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: tagId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                label: example
+                person: null
+                enabled: true
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label:
+                  type: string
+                person:
+                  type: string
+                enabled:
+                  type: boolean
+              required: []
+            example: {}
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    delete:
+      summary: Remove a card
+      operationId: deleteChargersIdRfidTagid
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: tagId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/rfid/learn:
+    post:
+      summary: Open 60-second learning window
+      operationId: postChargersIdRfidLearn
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Window'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                expiresAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/rfid/learn/{learnId}:
+    get:
+      summary: Read learning status
+      operationId: getChargersIdRfidLearnLearnid
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: learnId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum:
+                    - waiting
+                    - captured
+                    - expired
+                  expiresAt:
+                    type: string
+                    format: date-time
+                required:
+                - id
+                - status
+                - expiresAt
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                status: waiting
+                expiresAt: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/rfid/learn/{learnId}/cancel:
+    post:
+      summary: Close learning window
+      operationId: postChargersIdRfidLearnLearnidCancel
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: learnId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/schedules:
+    get:
+      summary: List calendar windows
+      operationId: getChargersIdSchedules
+      description: 'Owner, Member or Viewer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Schedule'
+                required:
+                - items
+              example:
+                items: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    post:
+      summary: Save calendar window
+      operationId: postChargersIdSchedules
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                settings:
+                  name: example
+                  days: []
+                  start: example
+                  end: example
+                  timezone: example
+                  amps: 1
+                enabled: true
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                days:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 1
+                    maximum: 7
+                start:
+                  type: string
+                end:
+                  type: string
+                timezone:
+                  type: string
+                amps:
+                  type: integer
+                enabled:
+                  type: boolean
+              required:
+              - name
+              - days
+              - start
+              - end
+              - timezone
+              - amps
+            example:
+              name: Night
+              start: '23:30'
+              end: 05:00
+              timezone: Europe/Berlin
+              amps: 10
+              days:
+              - 1
+              - 2
+              enabled: false
+      x-error-codes:
+      - FEATURE_UNVERIFIED
+      - SCHEDULE_CONFLICT
+      - INVALID_SCHEDULE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/schedules/{scheduleId}:
+    patch:
+      summary: Save calendar window
+      operationId: patchChargersIdSchedulesScheduleid
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: scheduleId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Schedule'
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                settings:
+                  name: example
+                  days: []
+                  start: example
+                  end: example
+                  timezone: example
+                  amps: 1
+                enabled: true
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                days:
+                  type: array
+                  items:
+                    type: integer
+                    minimum: 1
+                    maximum: 7
+                start:
+                  type: string
+                end:
+                  type: string
+                timezone:
+                  type: string
+                amps:
+                  type: integer
+                enabled:
+                  type: boolean
+              required: []
+            example:
+              name: Night
+              start: '23:30'
+              end: 05:00
+              timezone: Europe/Berlin
+              amps: 10
+              days:
+              - 1
+              - 2
+              enabled: false
+      x-error-codes:
+      - FEATURE_UNVERIFIED
+      - SCHEDULE_CONFLICT
+      - INVALID_SCHEDULE
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    delete:
+      summary: Remove calendar window
+      operationId: deleteChargersIdSchedulesScheduleid
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: path
+        name: scheduleId
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/tariff:
+    get:
+      summary: Read latest tariff
+      operationId: getChargersIdTariff
+      description: 'Owner, Member or Viewer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tariff:
+                    anyOf:
+                    - $ref: '#/components/schemas/Tariff'
+                    - type: 'null'
+                required:
+                - tariff
+              example:
+                tariff: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    put:
+      summary: Append tariff effective now
+      operationId: putChargersIdTariff
+      description: 'Owner. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Tariff'
+              example:
+                pricePerKwh: example
+                currency: example
+                validFrom: '2026-12-01T10:00:00Z'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pricePerKwh:
+                  type: string
+                  description: Decimal amount; preserve as decimal.
+                currency:
+                  type: string
+              required:
+              - pricePerKwh
+              - currency
+            example:
+              pricePerKwh: '0.3500'
+              currency: EUR
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/tariff/history:
+    get:
+      summary: Read up to 500 prior tariffs
+      operationId: getChargersIdTariffHistory
+      description: 'Owner, Member or Viewer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Tariff'
+                required:
+                - items
+              example:
+                items: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/capabilities:
+    get:
+      summary: Read capabilities
+      operationId: getChargersIdCapabilities
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Capabilities'
+              example:
+                ocppVersion: 1.6J
+                minCurrentA: 1
+                maxCurrentA: 1
+                features:
+                  remoteStart: null
+                  remoteStop: null
+                  reset: null
+                  scheduledStartProfile: null
+                  pauseResume: null
+                  smartCharging: null
+                  phaseSwitching: null
+                  phaseMeasurements: null
+                  modbusTcp: null
+                  digitalInput: null
+                  eebus: null
+                  iso15118: null
+                  firmwareUpdate: null
+                  unlockConnector: null
+                  localAuthorizationList: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/configuration:
+    get:
+      summary: Read configuration
+      operationId: getChargersIdConfiguration
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  installationLimitA:
+                    type: integer
+                  maxCurrentA:
+                    type: integer
+                required:
+                - installationLimitA
+                - maxCurrentA
+              example:
+                installationLimitA: 1
+                maxCurrentA: 1
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    patch:
+      summary: Reserved hardware operation
+      operationId: patchChargersIdConfiguration
+      description: Installer. Hardware adapter and approved package catalog are pending.
+        Always returns a typed error.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - FEATURE_UNVERIFIED
+      - INSTALLER_REQUIRED
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/network:
+    get:
+      summary: Read network
+      operationId: getChargersIdNetwork
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  online:
+                    type: boolean
+                  ssid:
+                    type:
+                    - string
+                    - 'null'
+                  ipAddress:
+                    type:
+                    - string
+                    - 'null'
+                required:
+                - online
+                - ssid
+                - ipAddress
+              example:
+                online: true
+                ssid: null
+                ipAddress: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/diagnostics:
+    get:
+      summary: Read diagnostics
+      operationId: getChargersIdDiagnostics
+      description: 'Owner or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  errorCode:
+                    type:
+                    - string
+                    - 'null'
+                  status:
+                    type:
+                    - string
+                    - 'null'
+                  lastCommunication:
+                    type:
+                    - string
+                    - 'null'
+                    format: date-time
+                required:
+                - errorCode
+                - status
+                - lastCommunication
+              example:
+                errorCode: null
+                status: null
+                lastCommunication: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/firmware:
+    get:
+      summary: Read firmware
+      operationId: getChargersIdFirmware
+      description: 'Owner, Member or Viewer or Installer. '
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version:
+                    type:
+                    - string
+                    - 'null'
+                  updateAvailable:
+                    type:
+                    - boolean
+                    - 'null'
+                required:
+                - version
+                - updateAvailable
+              example:
+                version: null
+                updateAvailable: null
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/chargers/{id}/firmware/update:
+    post:
+      summary: Reserved hardware operation
+      operationId: postChargersIdFirmwareUpdate
+      description: Installer. Hardware adapter and approved package catalog are pending.
+        Always returns a typed error.
+      security:
+      - MobileToken: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - FEATURE_UNVERIFIED
+      - INSTALLER_REQUIRED
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/admin/devices:
+    get:
+      summary: List consumer inventory
+      operationId: getAdminDevices
+      description: 'WALECTRA Superadmin with a portal session. '
+      security:
+      - AdminCookie: []
+      parameters: []
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                          format: uuid
+                        serial:
+                          type: string
+                        model:
+                          type: string
+                        owned_at:
+                          type:
+                          - string
+                          - 'null'
+                          format: date-time
+                        blocked:
+                          type: boolean
+                        capabilities:
+                          type: object
+                        firmware:
+                          type:
+                          - string
+                          - 'null'
+                        last_seen:
+                          type:
+                          - string
+                          - 'null'
+                          format: date-time
+                        identity:
+                          type: string
+                        provisioning_status:
+                          type:
+                          - string
+                          - 'null'
+                        error_code:
+                          type:
+                          - string
+                          - 'null'
+                        installations:
+                          type: integer
+                        online:
+                          type: boolean
+                      required:
+                      - id
+                      - serial
+                      - model
+                      - owned_at
+                      - blocked
+                      - capabilities
+                      - firmware
+                      - last_seen
+                      - identity
+                      - provisioning_status
+                      - error_code
+                      - installations
+                      - online
+                required:
+                - items
+              example:
+                items: []
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+    post:
+      summary: Register a consumer device
+      operationId: postAdminDevices
+      description: 'WALECTRA Superadmin with a portal session. '
+      security:
+      - AdminCookie: []
+      parameters:
+      - in: header
+        name: Origin
+        required: true
+        schema:
+          type: string
+          format: uri
+        description: Exact configured portal origin.
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  serialNumber:
+                    type: string
+                  activationCode:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{43}$
+                    description: 256-bit random value, base64url without padding.
+                required:
+                - id
+                - serialNumber
+                - activationCode
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+                serialNumber: example
+                activationCode: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                serialNumber:
+                  type: string
+                model:
+                  type: string
+                maxCurrentA:
+                  enum:
+                  - 16
+                  - 32
+                installationLimitA:
+                  type: integer
+              required:
+              - serialNumber
+              - model
+              - maxCurrentA
+              - installationLimitA
+            example:
+              serialNumber: SYNTHETIC-001
+              model: BLiTZ 11
+              maxCurrentA: 16
+              installationLimitA: 16
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/admin/devices/{id}:
+    patch:
+      summary: Block, reactivate or record verified capabilities
+      operationId: patchAdminDevicesId
+      description: 'WALECTRA Superadmin with a portal session. '
+      security:
+      - AdminCookie: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Origin
+        required: true
+        schema:
+          type: string
+          format: uri
+        description: Exact configured portal origin.
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                required:
+                - id
+              example:
+                id: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                blocked:
+                  type: boolean
+                capabilities:
+                  type: object
+                  additionalProperties:
+                    type:
+                    - boolean
+                    - 'null'
+              required: []
+            example: {}
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/admin/devices/{id}/activation-code:
+    post:
+      summary: activation-code
+      operationId: postAdminDevicesIdActivationCode
+      description: 'WALECTRA Superadmin with a portal session. '
+      security:
+      - AdminCookie: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Origin
+        required: true
+        schema:
+          type: string
+          format: uri
+        description: Exact configured portal origin.
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  activationCode:
+                    type: string
+                    pattern: ^[A-Za-z0-9_-]{43}$
+                    description: 256-bit random value, base64url without padding.
+                required:
+                - activationCode
+              example:
+                activationCode: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/admin/devices/{id}/installer:
+    post:
+      summary: installer
+      operationId: postAdminDevicesIdInstaller
+      description: 'WALECTRA Superadmin with a portal session. '
+      security:
+      - AdminCookie: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Origin
+        required: true
+        schema:
+          type: string
+          format: uri
+        description: Exact configured portal origin.
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '413':
+          $ref: '#/components/responses/Error413'
+        '415':
+          $ref: '#/components/responses/Error415'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                installationId:
+                  type: string
+                  format: uuid
+              required:
+              - installationId
+            example:
+              installationId: ef3ee8aa-fb81-4ea6-9aa4-c1501cc01bcd
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+  /api/blitz/v1/admin/devices/{id}/retire:
+    post:
+      summary: retire
+      operationId: postAdminDevicesIdRetire
+      description: 'WALECTRA Superadmin with a portal session. '
+      security:
+      - AdminCookie: []
+      parameters:
+      - in: path
+        name: id
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - in: header
+        name: Origin
+        required: true
+        schema:
+          type: string
+          format: uri
+        description: Exact configured portal origin.
+      responses:
+        '200':
+          description: Successful result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: {}
+                required: []
+              example: {}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '500':
+          $ref: '#/components/responses/Error500'
+        '503':
+          $ref: '#/components/responses/Error503'
+      x-error-codes:
+      - RATE_LIMITED
+      - INTERNAL_ERROR
+components:
+  securitySchemes:
+    MobileToken:
+      type: http
+      scheme: bearer
+    ProvisioningToken:
+      type: http
+      scheme: bearer
+    AdminCookie:
+      type: apiKey
+      in: cookie
+      name: cv_session
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            requestId:
+              type: string
+              format: uuid
+          required:
+          - code
+          - message
+          - requestId
+      required:
+      - error
+    Ocpp:
+      type: object
+      properties:
+        host:
+          type: string
+        port:
+          type: integer
+        path:
+          type: string
+        wss:
+          const: true
+        username:
+          type: string
+        password:
+          type: string
+      required:
+      - host
+      - port
+      - path
+      - wss
+      - username
+      - password
+    Tokens:
+      type: object
+      properties:
+        installationId:
+          type: string
+          format: uuid
+        accessToken:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: 256-bit random value, base64url without padding.
+        refreshToken:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: 256-bit random value, base64url without padding.
+        expiresIn:
+          type: integer
+      required:
+      - installationId
+      - accessToken
+      - refreshToken
+      - expiresIn
+    Grant:
+      type: object
+      properties:
+        installationId:
+          type: string
+          format: uuid
+        chargerId:
+          type: string
+          format: uuid
+        accessToken:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: 256-bit random value, base64url without padding.
+        refreshToken:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: 256-bit random value, base64url without padding.
+        expiresIn:
+          type: integer
+        recoveryCode:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: 256-bit random value, base64url without padding.
+        ocpp:
+          $ref: '#/components/schemas/Ocpp'
+      required:
+      - installationId
+      - chargerId
+    FeatureMap:
+      type: object
+      properties:
+        remoteStart:
+          type:
+          - boolean
+          - 'null'
+        remoteStop:
+          type:
+          - boolean
+          - 'null'
+        reset:
+          type:
+          - boolean
+          - 'null'
+        scheduledStartProfile:
+          type:
+          - boolean
+          - 'null'
+        pauseResume:
+          type:
+          - boolean
+          - 'null'
+        smartCharging:
+          type:
+          - boolean
+          - 'null'
+        phaseSwitching:
+          type:
+          - boolean
+          - 'null'
+        phaseMeasurements:
+          type:
+          - boolean
+          - 'null'
+        modbusTcp:
+          type:
+          - boolean
+          - 'null'
+        digitalInput:
+          type:
+          - boolean
+          - 'null'
+        eebus:
+          type:
+          - boolean
+          - 'null'
+        iso15118:
+          type:
+          - boolean
+          - 'null'
+        firmwareUpdate:
+          type:
+          - boolean
+          - 'null'
+        unlockConnector:
+          type:
+          - boolean
+          - 'null'
+        localAuthorizationList:
+          type:
+          - boolean
+          - 'null'
+      required:
+      - remoteStart
+      - remoteStop
+      - reset
+      - scheduledStartProfile
+      - pauseResume
+      - smartCharging
+      - phaseSwitching
+      - phaseMeasurements
+      - modbusTcp
+      - digitalInput
+      - eebus
+      - iso15118
+      - firmwareUpdate
+      - unlockConnector
+      - localAuthorizationList
+    Capabilities:
+      type: object
+      properties:
+        ocppVersion:
+          const: 1.6J
+        minCurrentA:
+          type: integer
+        maxCurrentA:
+          type: integer
+        features:
+          $ref: '#/components/schemas/FeatureMap'
+      required:
+      - ocppVersion
+      - minCurrentA
+      - maxCurrentA
+      - features
+    Charger:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        serialNumber:
+          type: string
+        name:
+          type: string
+        model:
+          type: string
+        maxCurrentA:
+          type: integer
+        installationLimitA:
+          type: integer
+        manufacturer:
+          type:
+          - string
+          - 'null'
+        firmware:
+          type:
+          - string
+          - 'null'
+        status:
+          type:
+          - string
+          - 'null'
+        online:
+          type: boolean
+        lastCommunication:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        maxPowerW:
+          type: integer
+        role:
+          type: string
+          enum:
+          - owner
+          - member
+          - viewer
+          - installer
+      required:
+      - id
+      - serialNumber
+      - name
+      - model
+      - maxCurrentA
+      - installationLimitA
+      - manufacturer
+      - firmware
+      - status
+      - online
+      - lastCommunication
+      - maxPowerW
+      - role
+    Live:
+      type: object
+      properties:
+        online:
+          type: boolean
+        stale:
+          type: boolean
+        status:
+          type:
+          - string
+          - 'null'
+        firmware:
+          type:
+          - string
+          - 'null'
+        errorCode:
+          type:
+          - string
+          - 'null'
+        vendorErrorCode:
+          type:
+          - string
+          - 'null'
+        transactionId:
+          type:
+          - string
+          - 'null'
+        lastCommunication:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        measuredAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        powerMeasuredAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        currentsMeasuredAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        powerW:
+          type:
+          - number
+          - 'null'
+        meterWh:
+          type:
+          - number
+          - 'null'
+        sessionEnergyWh:
+          type:
+          - number
+          - 'null'
+        durationSeconds:
+          type:
+          - number
+          - 'null'
+        activePhases:
+          type:
+          - number
+          - 'null'
+        currentL1A:
+          type:
+          - number
+          - 'null'
+        currentL2A:
+          type:
+          - number
+          - 'null'
+        currentL3A:
+          type:
+          - number
+          - 'null'
+        voltageL1V:
+          type:
+          - number
+          - 'null'
+        voltageL2V:
+          type:
+          - number
+          - 'null'
+        voltageL3V:
+          type:
+          - number
+          - 'null'
+        temperatureC:
+          type:
+          - number
+          - 'null'
+        userLimitA:
+          type:
+          - number
+          - 'null'
+        requestedLimitA:
+          type:
+          - number
+          - 'null'
+        acceptedLimitA:
+          type:
+          - number
+          - 'null'
+        confirmedLimitA:
+          type:
+          - number
+          - 'null'
+        effectiveLimitA:
+          type:
+          - number
+          - 'null'
+      required:
+      - online
+      - stale
+      - status
+      - firmware
+      - errorCode
+      - vendorErrorCode
+      - transactionId
+      - lastCommunication
+      - measuredAt
+      - powerMeasuredAt
+      - currentsMeasuredAt
+      - powerW
+      - meterWh
+      - sessionEnergyWh
+      - durationSeconds
+      - activePhases
+      - currentL1A
+      - currentL2A
+      - currentL3A
+      - voltageL1V
+      - voltageL2V
+      - voltageL3V
+      - temperatureC
+      - userLimitA
+      - requestedLimitA
+      - acceptedLimitA
+      - confirmedLimitA
+      - effectiveLimitA
+    Command:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        action:
+          type: string
+        status:
+          type: string
+          enum:
+          - pending
+          - accepted
+          - confirmed
+          - rejected
+          - timeout
+          - unsupported
+          - failed
+        errorCode:
+          type:
+          - string
+          - 'null'
+        requestedLimitA:
+          type:
+          - integer
+          - 'null'
+        createdAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - action
+      - status
+      - errorCode
+      - requestedLimitA
+      - createdAt
+    Session:
+      type: object
+      properties:
+        transactionId:
+          type: string
+        chargerId:
+          type: string
+          format: uuid
+        serialNumber:
+          type: string
+        chargerName:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        meterStartWh:
+          type:
+          - number
+          - 'null'
+        meterStopWh:
+          type:
+          - number
+          - 'null'
+        energyWh:
+          type:
+          - number
+          - 'null'
+        durationSeconds:
+          type:
+          - number
+          - 'null'
+        averagePowerW:
+          type:
+          - number
+          - 'null'
+        peakPowerW:
+          type:
+          - number
+          - 'null'
+        currency:
+          type:
+          - string
+          - 'null'
+        stopReason:
+          type:
+          - string
+          - 'null'
+        tagId:
+          type:
+          - string
+          - 'null'
+        cardLabel:
+          type:
+          - string
+          - 'null'
+        person:
+          type:
+          - string
+          - 'null'
+        status:
+          type: string
+          enum:
+          - active
+          - completed
+        startType:
+          type: string
+          enum:
+          - app
+          - rfid
+          - schedule
+          - automatic
+          - unknown
+        pricePerKwh:
+          type:
+          - string
+          - 'null'
+          description: Decimal amount; preserve as decimal.
+        cost:
+          type:
+          - string
+          - 'null'
+          description: Decimal amount; preserve as decimal.
+      required:
+      - transactionId
+      - chargerId
+      - serialNumber
+      - chargerName
+      - startedAt
+      - endedAt
+      - meterStartWh
+      - meterStopWh
+      - energyWh
+      - durationSeconds
+      - averagePowerW
+      - peakPowerW
+      - currency
+      - stopReason
+      - tagId
+      - cardLabel
+      - person
+      - status
+      - startType
+      - pricePerKwh
+      - cost
+    Tariff:
+      type: object
+      properties:
+        pricePerKwh:
+          type: string
+          description: Decimal amount; preserve as decimal.
+        currency:
+          type: string
+        validFrom:
+          type: string
+          format: date-time
+      required:
+      - pricePerKwh
+      - currency
+      - validFrom
+    Card:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        person:
+          type:
+          - string
+          - 'null'
+        enabled:
+          type: boolean
+      required:
+      - id
+      - label
+      - person
+      - enabled
+    ScheduleSettings:
+      type: object
+      properties:
+        name:
+          type: string
+        days:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+        start:
+          type: string
+        end:
+          type: string
+        timezone:
+          type: string
+        amps:
+          type: integer
+      required:
+      - name
+      - days
+      - start
+      - end
+      - timezone
+      - amps
+    Schedule:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        settings:
+          $ref: '#/components/schemas/ScheduleSettings'
+        enabled:
+          type: boolean
+        lastRunDay:
+          type:
+          - string
+          - 'null'
+        lastRunStatus:
+          type:
+          - string
+          - 'null'
+        nextExecution:
+          type:
+          - string
+          - 'null'
+          format: date-time
+      required:
+      - id
+      - settings
+      - enabled
+    Window:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        expiresAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - expiresAt
+    Invite:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Za-z0-9_-]{43}$
+          description: 256-bit random value, base64url without padding.
+        expiresAt:
+          type: string
+          format: date-time
+      required:
+      - id
+      - code
+      - expiresAt
+    Totals:
+      type: object
+      properties:
+        currency:
+          type:
+          - string
+          - 'null'
+        count:
+          type: integer
+        energyWh:
+          type:
+          - number
+          - 'null'
+        averageEnergyWh:
+          type:
+          - number
+          - 'null'
+        knownCost:
+          type:
+          - string
+          - 'null'
+          description: Decimal amount; preserve as decimal.
+        unpricedSessions:
+          type: integer
+      required:
+      - currency
+      - count
+      - energyWh
+      - averageEnergyWh
+      - knownCost
+      - unpricedSessions
+  responses:
+    Error400:
+      description: Invalid input
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error401:
+      description: Missing, expired or revoked token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error403:
+      description: Access denied
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error404:
+      description: Object or route unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error409:
+      description: Conflict, unsupported operation or required state missing
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error429:
+      description: Rate limited
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error500:
+      description: Internal error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error503:
+      description: Service unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error413:
+      description: Request body exceeds 16 KiB
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error415:
+      description: Expected JSON
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Error410:
+      description: Session cancelled or expired
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
