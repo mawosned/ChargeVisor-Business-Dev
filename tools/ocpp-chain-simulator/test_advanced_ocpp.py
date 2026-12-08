@@ -6,7 +6,7 @@ display. Tests protocol behavior, not ChargeVisor server functionality.
 import asyncio
 import contextlib
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import websockets
 from websockets.legacy.server import serve
@@ -109,6 +109,32 @@ class AdvancedOcppTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.configuration_key[0]["value"], "45")
                     response = await csms.call(call.ClearChargingProfile(id=8))
                     self.assertEqual(response.status, "Accepted")
+                    now = datetime.now(timezone.utc)
+                    response = await csms.call(call.SetChargingProfile(
+                        connector_id=0,
+                        cs_charging_profiles={
+                            "charging_profile_id": 9, "stack_level": 1,
+                            "charging_profile_purpose": "ChargePointMaxProfile",
+                            "charging_profile_kind": "Absolute",
+                            "charging_schedule": {
+                                "charging_rate_unit": "A",
+                                "start_schedule": (now - timedelta(seconds=5)).isoformat(),
+                                "charging_schedule_period": [
+                                    {"start_period": 0, "limit": 12},
+                                    {"start_period": 95, "limit": 0}
+                                ],
+                            },
+                        }))
+                    self.assertEqual(response.status, "Accepted")
+                    response = await csms.call(call.GetCompositeSchedule(
+                        connector_id=0, duration=120, charging_rate_unit="A"))
+                    self.assertEqual(response.status, "Accepted")
+                    self.assertEqual([p["limit"] for p in response.charging_schedule["charging_schedule_period"]],
+                                     [12, 0])
+                    response = await csms.call(call.GetConfiguration(
+                        key=["NumberOfConnectors", "ChargingScheduleAllowedChargingRateUnit"]))
+                    self.assertEqual([row["value"] for row in response.configuration_key], ["3", "Current,Power"])
+                    self.assertTrue(all(row["readonly"] for row in response.configuration_key))
                     response = await csms.call(call.Reset(type="Soft"))
                     self.assertEqual(response.status, "Rejected")
                     await master.inject_status(2, "SuspendedEV", "NoError")

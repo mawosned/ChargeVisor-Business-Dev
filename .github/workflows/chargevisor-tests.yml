@@ -112,7 +112,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chargevisor-ui-regression
-          path: ui-regression-lumina.png
+          path: |
+            ui-regression-lumina.png
+            ui-regression-load-management-before.png
+            ui-regression-load-management-setup.png
+            ui-regression-load-management-admin.png
           if-no-files-found: ignore
 
   physical-rfid-admin:
@@ -158,6 +162,8 @@ jobs:
           exit 1
       - name: Actual physical RFID and basic admin account regression against disposable PostgreSQL
         run: node scripts/physical-ocpp-ci.mjs
+      - name: Fixed load management over real OCPP WebSockets against disposable PostgreSQL
+        run: node scripts/load-management-ci.mjs
       - name: Server diagnostics on failure
         if: failure()
         run: tail -n 150 /tmp/chargevisor-physical-ci.log || true

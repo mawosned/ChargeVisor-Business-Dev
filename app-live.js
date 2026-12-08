@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const db={tenants:[],sites:[],stations:[],people:[],chargers:[],sessions:[],tags:[],mode:{},ocpp:[],ocppConnectors:[]};
+  const db={tenants:[],sites:[],stations:[],people:[],chargers:[],sessions:[],tags:[],mode:{},ocpp:[],ocppConnectors:[],loadManagement:[]};
   const state={role:'user',tenant:'',person:'',page:'overview',query:'',expanded:'',siteOpen:'',
     sessionFilters:{month:'',custom:false,from:'',to:'',user:'',site:''}};
   const firstSessionMonth=new Map();
@@ -236,7 +236,7 @@
     [{id:account.tenantId,name:account.tenantName||'Kunde',status:account.tenantStatus,price_per_kwh:account.pricePerKwh,contact_name:account.contactName,contact_email:account.contactEmail,contact_phone:account.contactPhone}];
   db.tenants=tenants.map(t=>({...t,site:''}));
   if(!tenants.some(t=>t.id===state.tenant))state.tenant=tenants[0]?.id||'';
-  db.sites=[];db.stations=[];db.people=[];db.chargers=[];db.sessions=[];db.tags=[];db.ocpp=[];db.ocppConnectors=[];
+  db.sites=[];db.stations=[];db.people=[];db.chargers=[];db.sessions=[];db.tags=[];db.ocpp=[];db.ocppConnectors=[];db.loadManagement=[];
   if(!state.tenant){liveUnavailable=false;return true;}
   if(state.role==='user'){
     const [p,telemetry]=await Promise.all([api('/api/points'),api('/api/ocpp/live')]);
@@ -272,6 +272,7 @@
     db.ocpp=(telemetry.live||[]).filter(x=>testTools()||!x.simulated);
     db.ocppConnectors=(telemetry.connectors||[]).filter(x=>testTools()||!x.simulated);
     db.transactions=telemetry.transactions||[];
+    db.loadManagement=telemetry.loadManagement??[];
     db.sites=data.sites.map(x=>({...x,tenant:state.tenant}));
     db.stations=data.stations.filter(x=>testTools()||!x.is_simulator).map(x=>({...x,tenant:state.tenant,siteId:x.site_id,
       isSimulator:x.is_simulator===true,ocppId:x.ocpp_identity||'',type:x.topology==='shared'?'multi':'single'}));
@@ -803,6 +804,148 @@
       '<div class="cv-customer-list">'+(cards||'<div class="panel empty">Noch keine Kunden angelegt.</div>')+'</div>';
   }
 
+  const loadStatus={
+    draft:'Lastmanagement aus',arming:'Lastmanagement wird eingerichtet',active:'Lastmanagement aktiv',
+    degraded:'Lastmanagement: Regelung nicht bestätigt',releasing:'Lastmanagement wird deaktiviert'
+  };
+
+  function loadManagementSummary(plan){
+    const amps=values=>values.map((value,i)=>'L'+(i+1)+' '+value+' A').join(' · ');
+    const groups=plan.groups.map(group=>'<li><strong>'+esc(group.name)+'</strong> · '+esc(amps(group.limitA))+
+      (plan.state!=='draft'&&plan.status!=='draft'?' · '+group.reservedA+' A reserviert je Phase':'')+
+      (group.waiting?' · '+countLabel(group.waiting,'Ladepunkt wartet','Ladepunkte warten')+' auf Leistung':'')+'</li>').join('');
+    return '<section class="cv-load-summary" aria-label="Lastmanagement"><strong>'+
+      esc(loadStatus[plan.status])+'</strong>'+(plan.siteLimitA?' · Standortbudget '+esc(amps(plan.siteLimitA)):'')+
+      '<ul>'+groups+'</ul></section>';
+  }
+
+  async function openLoadManagement(siteId){
+    if(state.role!=='super'||preview)return;
+    const tenantId=state.tenant,site=db.sites.find(item=>item.id===siteId&&item.tenant===tenantId);
+    if(!site)return;
+    try{
+      const result=await api('/api/load-management?tenantId='+encodeURIComponent(tenantId));
+      if(state.tenant!==tenantId||state.role!=='super'||preview)return;
+      db.loadManagement=result.plans;
+      showLoadManagement(site,result.plans.find(plan=>plan.siteId===siteId));
+    }catch(err){toast(err.message);}
+  }
+
+  function showLoadManagement(site,plan,checks){
+    const stations=db.stations.filter(station=>station.siteId===site.id);
+    const draft=!plan||plan.state==='draft';
+    const blankGroup=(name='',stationIds=[])=>({name,stationIds,limitA:['','',''],minPointA:6,maxPointA:16});
+    let groups=plan?.groups||[blankGroup(stations.length===1?stations[0].name:'',stations.map(station=>station.id))];
+    let siteLimit=plan?.siteLimitA||null;
+    const limitFields=values=>'<div class="cv-load-phases">'+[0,1,2].map(i=>'<label> L'+(i+1)+' (A)'+
+      '<input type="number" inputmode="numeric" step="1" min="1" max="2000" name="phaseLimit" value="'+
+      esc(values?.[i]??'')+'" required></label>').join('')+'</div>';
+    const checkReport=checks?'<ul>'+checks.map(unit=>'<li>'+esc(unit.identity||'Ladestation')+' · '+
+      esc(unit.error||'OCPP-Prüfung bestanden')+'</li>').join('')+'</ul>':'';
+    const freshCheck=plan?.checkedAt && Date.now()-new Date(plan.checkedAt)<900000;
+    const activeConnections=(plan?.connections||[]).map(unit=>'<li>'+esc(unit.identity)+' · '+
+      (unit.confirmedA===null?'Profil unbestätigt':esc(unit.confirmedA)+' A bestätigt')+
+      (unit.error?' · '+esc(unit.error):'')+'</li>').join('');
+    const complete=plan?.state==='releasing';
+    const confirmation='<label class="cv-load-checkbox"><input type="checkbox" name="confirm" required>'+
+      (draft?'Die Anschlussgrenzen, die Verteilung am Master und 0 A bei Verbindungsverlust oder Neustart sind vor Ort geprüft. Der Profilplatz für ChargeVisor ist frei.':
+        'Die lokal eingerichteten Stromgrenzen gelten auch ohne ChargeVisor. Das von ChargeVisor gesetzte Profil darf entfernt werden.')+
+      '</label>';
+    const actions=(label,action,disabled=false)=>'<button type="button" class="btn small" data-load-action="'+action+'"'+
+      (disabled?' disabled':'')+'>'+label+'</button>';
+    if(!stations.length){toast('Für diesen Standort zuerst eine Ladestation anlegen.');return;}
+    const close=modal('Lastmanagement · '+site.name,
+      '<form id="loadManagementForm">'+
+      (draft?'<div id="loadManagementFields"></div>'+
+        '<p class="inline-help">Das Gruppenlimit gilt am gemeinsamen Abgang. Ein Standortlimit begrenzt alle Gruppen zusammen. Die einzelnen Wallboxgrenzen bleiben am Gerät eingestellt.</p>'+
+        (freshCheck?confirmation:'')+checkReport:
+        loadManagementSummary(plan)+(activeConnections?'<ul>'+activeConnections+'</ul>':'')+(complete?'':confirmation))+
+      '<p id="loadManagementMessage" class="inline-help" role="status"></p>'+
+      '<div class="modal-actions"><button type="button" class="btn ghost" data-close-modal>Schließen</button>'+
+      (draft?actions('Entwurf speichern','save')+(plan?actions('OCPP prüfen','check'):'')+
+        (freshCheck?actions('Lastmanagement aktivieren','enable'):''):
+        complete?actions('Status aktualisieren','reload'):actions('Lastmanagement deaktivieren','disable'))+
+      '</div></form>');
+    const form=$('loadManagementForm'),fields=$('loadManagementFields'),message=$('loadManagementMessage');
+    const siteChecked=()=>fields.querySelector('[name="useSiteLimit"]').checked;
+    const readLimits=section=>[...section.querySelectorAll('[name="phaseLimit"]')].map(input=>input.value);
+    function readForm(){
+      siteLimit=siteChecked()?readLimits(fields.querySelector('[data-site-limit]')):null;
+      groups=[...fields.querySelectorAll('[data-load-group]')].map(group=>({
+        name:group.querySelector('[name="groupName"]').value,
+        stationIds:[...group.querySelectorAll('[name="station"]:checked')].map(input=>input.value),
+        limitA:readLimits(group),
+        minPointA:group.querySelector('[name="minimum"]').value,
+        maxPointA:group.querySelector('[name="maximum"]').value
+      }));
+    }
+    function draw(){
+      fields.innerHTML='<label class="cv-load-checkbox"><input type="checkbox" name="useSiteLimit"'+
+        (siteLimit?' checked':'')+'> Zusätzliches Standortlimit</label><div data-site-limit>'+
+        (siteLimit?limitFields(siteLimit):'')+'</div>'+
+        groups.map((group,i)=>'<fieldset class="cv-load-group" data-load-group><legend>Ladegruppe '+(i+1)+'</legend>'+
+          '<label>Name der Ladegruppe<input name="groupName" maxlength="80" required value="'+esc(group.name)+'"></label>'+
+          limitFields(group.limitA)+'<p>Teilnehmende Ladestationen</p>'+
+          stations.map(station=>'<label class="cv-load-checkbox"><input type="checkbox" name="station" value="'+esc(station.id)+
+            '"'+(group.stationIds.includes(station.id)?' checked':'')+'>'+esc(station.name)+'</label>').join('')+
+          '<div class="cv-form-grid"><label>Mindeststrom je Ladepunkt (A)<input name="minimum" type="number" min="6" max="80" required value="'+
+          esc(group.minPointA)+'"></label><label>Maximalstrom je Ladepunkt für die Verteilung (A)<input name="maximum" type="number" min="6" max="80" required value="'+
+          esc(group.maxPointA)+'"></label></div>'+
+          (groups.length>1?'<button type="button" class="btn ghost small" data-remove-load-group="'+i+'">Gruppe entfernen</button>':'')+
+          '</fieldset>').join('')+(groups.length<16?'<button type="button" class="btn ghost small" data-add-load-group>+ Ladegruppe</button>':'');
+    }
+    function markDirty(){
+      for(const button of form.querySelectorAll('[data-load-action="check"],[data-load-action="enable"]'))button.disabled=true;
+      message.textContent='Entwurf speichern, bevor du die Regelung prüfst.';
+    }
+    if(fields){
+      draw();
+      fields.addEventListener('input',markDirty);
+      fields.addEventListener('change',event=>{
+        if(event.target.name!=='useSiteLimit')return;
+        readForm();
+        if(siteChecked()&&siteLimit.length===0)siteLimit=['','',''];
+        draw();
+      });
+      fields.addEventListener('click',event=>{
+        const remove=event.target.closest('[data-remove-load-group]');
+        if(!remove&&!event.target.closest('[data-add-load-group]'))return;
+        readForm();
+        if(remove)groups.splice(Number(remove.dataset.removeLoadGroup),1);
+        else groups.push(blankGroup());
+        draw();markDirty();
+      });
+    }
+    form.addEventListener('submit',event=>event.preventDefault());
+    form.addEventListener('click',async event=>{
+      const action=event.target.closest('[data-load-action]')?.dataset.loadAction;
+      if(!action||state.tenant!==site.tenant||preview)return;
+      if(action==='reload'){close();await openLoadManagement(site.id);return;}
+      const confirm=form.elements.confirm;
+      if(action==='save'&&![...fields.querySelectorAll('input')].every(input=>input.reportValidity()))return;
+      if(['enable','disable'].includes(action)&&!confirm?.reportValidity())return;
+      const input={tenantId:site.tenant,revision:plan?.revision||0,action,confirmed:confirm?.checked===true};
+      if(action==='save'){
+        readForm();
+        if(groups.some(group=>!group.stationIds.length)){message.textContent='Jeder Ladegruppe mindestens eine Ladestation zuordnen.';return;}
+        input.groups=groups.map(group=>({...group,limitA:group.limitA.map(Number),
+          minPointA:Number(group.minPointA),maxPointA:Number(group.maxPointA)}));
+        input.siteLimitA=siteLimit?.map(Number)||null;
+      }
+      const buttons=[...form.querySelectorAll('[data-load-action]:not(:disabled)')];
+      buttons.forEach(button=>button.disabled=true);
+      message.textContent=action==='check'?'OCPP-Prüfung läuft …':'Wird gespeichert …';
+      try{
+        const result=await api('/api/load-management/'+encodeURIComponent(site.id),'POST',input);
+        if(!form.isConnected||state.tenant!==site.tenant)return;
+        db.loadManagement=result.plans;
+        close();renderLiveOnly();
+        if(action==='save'||action==='check')showLoadManagement(site,result.plans.find(item=>item.siteId===site.id),result.checks);
+      }catch(err){if(form.isConnected)message.textContent=err.message;}
+      finally{buttons.forEach(button=>button.disabled=false);}
+    });
+  }
+
   function sitesPage(inOverview=false){
   const points=myChargers();
   const places=availableSites().filter(s=>state.role!=='user'||points.some(p=>p.siteId===s.id));
@@ -823,19 +966,27 @@
     const onlineCount=these.filter(p=>['Bereit','Lädt'].includes(deviceStatus(p))).length;
     const sitePower=powerSummary(these);
     const currentPower=sitePower.kw===null?'Leistung nicht gemeldet':(sitePower.partial?'Gemessen ':'Aktuell ')+kw(sitePower.kw);
+    const loadPlan=db.loadManagement.find(plan=>plan.siteId===site.id);
+    const loadBadge=loadPlan && loadPlan.status!=='draft' ?
+      '<small>'+esc(loadStatus[loadPlan.status]||'Lastmanagement')+'</small>':'';
     const errorCount=these.filter(p=>deviceStatus(p)==='Fehler').length;
     html+='<section class="site-section" data-live-site="'+esc(site.id)+'"><button class="site-head" data-open-site="'+esc(site.id)+'" aria-expanded="'+open+'"><span class="site-visual">▦</span><span class="site-name"><strong>'+esc(site.name)+'</strong><small>'+esc(site.address)+'</small></span><span class="site-numbers">'+
-      countLabel(these.length,'Ladepunkt','Ladepunkte')+'<small>'+countLabel(groups.size,'Ladestation','Ladestationen')+' · '+esc(currentPower)+' · '+onlineCount+' bereit/lädt'+(errorCount?' · '+errorCount+' Fehler':'')+'</small></span><span class="site-arrow">'+(open?'⌃':'⌄')+'</span></button>';
+      countLabel(these.length,'Ladepunkt','Ladepunkte')+'<small>'+countLabel(groups.size,'Ladestation','Ladestationen')+' · '+esc(currentPower)+' · '+onlineCount+' bereit/lädt'+(errorCount?' · '+errorCount+' Fehler':'')+'</small>'+loadBadge+'</span><span class="site-arrow">'+(open?'⌃':'⌄')+'</span></button>';
     if(open){
-      html+='<div class="site-details">'+(state.role==='super'?'<div class="cv-site-actions"><button class="btn ghost small" data-edit-site="'+esc(site.id)+'">Standort & Adresse bearbeiten</button></div>':'');
+      html+='<div class="site-details">'+(state.role==='super'?'<div class="cv-site-actions"><button class="btn ghost small" data-edit-site="'+esc(site.id)+'">Standort & Adresse bearbeiten</button>'+
+        '<button type="button" class="btn ghost small" data-load-management="'+esc(site.id)+'">'+
+        (loadPlan?'Lastmanagement verwalten':'Lastmanagement einrichten')+'</button></div>':'')+
+        (loadPlan&&(state.role==='super'||loadPlan.status!=='draft')?loadManagementSummary(loadPlan):'');
       for(const list of groups.values()){
         const station=db.stations.find(s=>s.id===list[0].stationId);
         const shared=station?.topology==='shared';
         if(shared)list.sort((a,b)=>a.connectorNumber-b.connectorNumber);
         const stationPower=powerSummary(list);
+        const loadGroup=loadPlan?.status!=='draft'&&loadPlan?.groups.find(group=>group.stationIds.includes(station?.id));
         html+='<div class="station-group" data-live-station="'+esc(station?.id||list[0].id)+'"><div class="station-group-title cv-station-heading">'+
           '<div class="station-group-copy"><strong>'+esc(station?.name||'Ladestation')+'</strong><small>'+
-          (station?.name?'Ladestation · ':'')+countLabel(list.length,'Ladepunkt','Ladepunkte')+'</small></div>'+
+          (station?.name?'Ladestation · ':'')+countLabel(list.length,'Ladepunkt','Ladepunkte')+'</small>'+
+          (loadGroup?'<small>'+'<span>Ladegruppe</span> '+esc(loadGroup.name)+'</small>':'')+'</div>'+
           '<span class="cv-station-power">'+(stationPower.partial?'Gemessen: ':'Total aktuell: ')+
           (stationPower.kw===null?'–':esc(kw(stationPower.kw)))+'</span>'+
           (station?.isSimulator?'<span class="cv-virtual-pill">Virtuelle Wallbox</span>':'')+
@@ -2012,6 +2163,8 @@
     filters.custom=!filters.custom;
     render();return;
   }
+  const loadManagement=e.target.closest('[data-load-management]');
+  if(loadManagement){await openLoadManagement(loadManagement.dataset.loadManagement);return;}
   const detail=e.target.closest('[data-expand]');
   if(detail){state.expanded=state.expanded===detail.dataset.expand?'':detail.dataset.expand;render();return;}
   const editCustomer=e.target.closest('[data-edit-customer]');
@@ -2179,6 +2332,8 @@
       db.ocpp=r.live.filter(x=>testTools()||!x.simulated);
       db.ocppConnectors=r.connectors.filter(x=>testTools()||!x.simulated);
       db.transactions=r.transactions||[];
+      db.loadManagement=Array.isArray(r.loadManagement)?r.loadManagement:
+        db.loadManagement.map(plan=>plan.status==='active'?{...plan,status:'degraded'}:plan);
       liveUnavailable=false;
       renderLiveOnly();
     }catch(err){

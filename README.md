@@ -1,5 +1,9 @@
 # ChargeVisor Business – Entwicklungsstand und Sicherheitsregeln
 
+## Festes Lastmanagement für ChargeVisor Business
+
+Im geöffneten Standort gibt es ein eigenes Lastmanagement für einen Stromkreis, eine Ladekette oder mehrere Gruppen mit optionalem Standortlimit. Walectra konfiguriert und aktiviert. Kunden-Admins sehen den Zustand. Der Server setzt und bestätigt ein OCPP-Gesamtprofil je Verbindung. Vor der Freigabe am Standort die tatsächlichen Anschlussdaten, Master-/Slave-Regelung und den lokalen Rückfall prüfen. [Einrichtung, API und Betrieb](docs/business-load-management.md)
+
 ## Konsolidierung auf ein aktives Repository – 25.11.2026
 
 **Neue verbindliche Nutzerentscheidung:** Dieses öffentliche Repository `mawosned/ChargeVisor-Business-Dev` ist das einzige Ziel für weitere Entwicklung, Tests, Dokumentation und – nach Umstellung der Render-Quelle – Releases. Später soll es privat gestellt werden. Das bisherige private Repository bleibt als unveränderter Rückfall-/Historienstand erhalten, nicht als zweite aktive Entwicklungsquelle.

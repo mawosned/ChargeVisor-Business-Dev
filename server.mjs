@@ -4,6 +4,7 @@ import {setup} from './backend/setup.mjs';
 import {ensureStructureSchema,createStructureApi} from './backend/structure.mjs';
 import {ensureOcppSchema,createOcppBridge,createOcppApi} from './backend/ocpp.mjs';
 import {createVirtualFleet} from './backend/virtual-fleet.mjs';
+import {createLoadManagement,ensureLoadManagementSchema} from './backend/load-management.mjs';
 import {createOpsMonitorEndpoint} from './backend/ops-monitor-endpoint.mjs';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -44,11 +45,15 @@ const auth=await createAuthApi();
 if(process.env.CV_DATABASE_URL&&!auth.ready())throw Error('ChargeVisor-Datenbank nicht verfügbar');
 await ensureStructureSchema(auth.pool);
 await ensureOcppSchema(auth.pool);
+await ensureLoadManagementSchema(auth.pool);
 const ocppBridge=createOcppBridge(auth.pool);
 const virtualFleet=auth.pool&&process.env.CV_VIRTUAL_AUTO==='1'?
   createVirtualFleet({pool:auth.pool,bridge:ocppBridge,port}):null;
-const ocppApi=createOcppApi({pool:auth.pool,getActor:auth.getActor,bridge:ocppBridge,port,env:process.env});
-const structure=createStructureApi(process.env,{pool:auth.pool,getActor:auth.getActor});
+const loadManagement=createLoadManagement({pool:auth.pool,getActor:auth.getActor,bridge:ocppBridge});
+const ocppApi=createOcppApi({pool:auth.pool,getActor:auth.getActor,bridge:ocppBridge,port,env:process.env,
+  listLoadManagement:loadManagement.list});
+const structure=createStructureApi(process.env,{pool:auth.pool,getActor:auth.getActor,
+  beforeTopologyChange:loadManagement.beforeTopologyChange});
 const microsoft=createMicrosoftApi(process.env,{pool:auth.pool,getActor:auth.getActor});
 const opsMonitor=createOpsMonitorEndpoint({pool:auth.pool,env:process.env});
 const canonical=process.env.CV_PUBLIC_URL?.trim().replace(/\/+$/,'');
@@ -62,6 +67,7 @@ const httpServer=createServer(async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if(pathname==='/api/ops/health'){await opsMonitor(req,res);return;}
   if(pathname.startsWith('/api/')&&!await auth.authorizeRolePreview(req,res,pathname))return;
+  if(pathname==='/api/load-management'||pathname.startsWith('/api/load-management/')){await loadManagement.handle(req,res,pathname);return;}
   if(pathname.startsWith('/api/ocpp/')){await ocppApi(req,res,pathname);return;}
   if(pathname.startsWith('/api/microsoft/')){await microsoft.handle(req,res,pathname);return;}
   if(pathname.startsWith('/api/structure/')){await structure.handle(req,res,pathname);return;}
@@ -102,6 +108,7 @@ httpServer.on('upgrade',(req,socket,head)=>{
   ocppBridge.upgrade(req,socket,head).catch(err=>{console.error('OCPP upgrade failed:',err.message);socket.destroy();});
 });
 httpServer.listen(port, '0.0.0.0', () => {
+  loadManagement.start();
   if(virtualFleet){virtualFleet.start();console.log('ChargeVisor virtual OCPP fleet enabled (test stations only)');}
   if(auth.ready())console.log('ChargeVisor RFID: '+(ocppBridge.physical.configured?'enabled':'setup required'));
   console.log('ChargeVisor running on port ' + port + (auth.ready()?' (auth enabled)':' (demo + auth pending dedicated database)'));
