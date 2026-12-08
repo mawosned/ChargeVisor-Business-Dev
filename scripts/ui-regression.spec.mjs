@@ -1141,7 +1141,7 @@ test('Superadmin configures site load management with per-phase limits, then ver
     const body=route.request().postData()?route.request().postDataJSON():null;
     if(body?.action==='save'){
       expect(body.siteLimitA).toEqual([32,30,28]);
-      expect(body.groups[0]).toMatchObject({name:'Gemeinsamer Abgang',stationIds:[STATION],limitA:[32,32,32]});
+      expect(body.groups[0]).toMatchObject({name:'Gemeinsamer Abgang',stationIds:[STATION],limitA:[32,25,32]});
       plans=[{siteId:SITE,state:'draft',status:'draft',revision:1,groups:body.groups,siteLimitA:body.siteLimitA}];
     }
     if(body?.action==='check')plans[0].checkedAt=new Date().toISOString();
@@ -1161,8 +1161,15 @@ test('Superadmin configures site load management with per-phase limits, then ver
   for(const [i,value] of ['32','30','28'].entries())
     await form.locator('[data-site-limit] input').nth(i).fill(value);
   await form.getByLabel('Name der Ladegruppe').fill('Gemeinsamer Abgang');
-  for(const input of await form.locator('[data-load-group] [name="phaseLimit"]').all())await input.fill('32');
-  await form.getByRole('button',{name:'Entwurf speichern'}).click();
+  const group=form.locator('[data-load-group]');
+  const groupPower=group.locator('[data-load-power]');
+  await expect(groupPower).toBeHidden();
+  for(const [i,value] of ['32','25','32'].entries())
+    await group.locator('[name="phaseLimit"]').nth(i).fill(value);
+  await expect(groupPower).toHaveText('≈ 17,3 kW · 25 A je Phase (dreiphasig)');
+  await expect(form.locator('[data-site-limit] [data-load-power]')).toHaveText('≈ 19,3 kW · 28 A je Phase (dreiphasig)');
+  await form.getByRole('button',{name:'Einstellungen speichern'}).click();
+  await expect(form.getByText('Gespeichert · Lastmanagement aus')).toBeVisible();
   await expect(form.getByRole('button',{name:'OCPP prüfen'})).toBeVisible();
   await form.getByRole('button',{name:'OCPP prüfen'}).click();
   await expect(form.getByText('cvci000001 · OCPP-Prüfung bestanden')).toBeVisible();
@@ -1197,6 +1204,7 @@ test('Customer admin reads current load management at its site without any contr
   const status=page.locator('.cv-load-summary');
   await expect(status).toContainText('Lastmanagement aktiv');
   await expect(status).toContainText('1 Ladepunkt wartet auf Leistung');
+  await expect(status).toContainText('≈ 22,1 kW · 32 A je Phase (dreiphasig)');
   await expect(page.locator('[data-load-management]')).toHaveCount(0);
   await expect(page.locator('.station-group-title')).toContainText('Ladegruppe Gemeinsamer Abgang');
   await expect(page.locator(LUMINA_IMAGE).first()).toBeVisible();
