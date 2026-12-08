@@ -854,8 +854,11 @@
         esc(values[i]??'')+'" required></label>').join('')+'</div>'+
         '<p class="inline-help" aria-live="polite" data-load-power'+(power?'':' hidden')+'>'+esc(power)+'</p></div>';
     };
-    const checkReport=checks?'<ul>'+checks.map(unit=>'<li>'+esc(unit.identity||'Ladestation')+' · '+
-      esc(unit.error||'OCPP-Prüfung bestanden')+'</li>').join('')+'</ul>':'';
+    const report=checks??plan?.checks??[];
+    const checkReport=report.length?'<ul>'+report.map(unit=>'<li>'+esc(unit.identity||'Ladestation')+' · '+
+      esc(unit.error||'OCPP-Prüfung bestanden')+
+      (unit.warnings?.length?'<ul>'+unit.warnings.map(warning=>'<li>'+esc(warning)+'</li>').join('')+'</ul>':'')+
+      '</li>').join('')+'</ul>':'';
     const freshCheck=plan?.checkedAt && Date.now()-new Date(plan.checkedAt)<900000;
     const activeConnections=(plan?.connections||[]).map(unit=>'<li>'+esc(unit.identity)+' · '+
       (unit.confirmedA===null?'Profil unbestätigt':esc(unit.confirmedA)+' A bestätigt')+

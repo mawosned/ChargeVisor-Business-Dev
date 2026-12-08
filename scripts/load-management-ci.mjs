@@ -34,7 +34,7 @@ async function connect(credentials, count) {
   url.protocol = 'ws:';
   const socket = new WebSocket(url, 'ocpp1.6', {auth: credentials.identity + ':' + credentials.password});
   sockets.push(socket);
-  const station = {socket, identity:credentials.identity, commands:[], cap:null, rejectZero:false, number:count};
+  const station = {socket, identity:credentials.identity, commands:[], cap:null, rejectZero:false, rejectComposite:false, number:count};
   const pending = new Map();
   socket.on('message', buffer => {
     const [type, id, action, payload] = JSON.parse(buffer);
@@ -52,7 +52,9 @@ async function connect(credentials, count) {
         ChargingScheduleMaxPeriods:'8',
         NumberOfConnectors:String(station.number)
       };
-      response = {configurationKey:payload.key.map(key => ({key,readonly:true,value:values[key]}))};
+      response = {configurationKey:payload.key
+        .filter(key => key!=='NumberOfConnectors'||station.number!==null)
+        .map(key => ({key,readonly:true,value:values[key]}))};
     }
     if (action === 'SetChargingProfile' && payload.connectorId === 0) {
       const profile = payload.csChargingProfiles;
@@ -68,7 +70,7 @@ async function connect(credentials, count) {
       const timeLeft = fallback ? Math.max(0, Math.ceil((actualStart + fallback.startPeriod*1000-Date.now())/1000)) : null;
       const periods = [{startPeriod:0,limit:timeLeft===0 ? 0 : first.limit}];
       if (timeLeft > 0) periods.push({startPeriod:timeLeft,limit:0});
-      response = {status:'Accepted',connectorId:0,scheduleStart:timestamp(),
+      response = station.rejectComposite ? {status:'Rejected'} : {status:'Accepted',connectorId:0,scheduleStart:timestamp(),
         chargingSchedule:{chargingRateUnit:'A',duration:payload.duration,chargingSchedulePeriod:periods}};
     }
     if (action === 'ClearChargingProfile' && payload.id === profileId) station.cap = null;
@@ -121,10 +123,12 @@ try {
   const makeStation = (target,name,n) => post('/api/structure/stations', {
     siteId:target,tenantId,name,topology:'shared',pointSpecs:Array.from({length:n},(_,i)=>({name:'Bay '+(i+1)}))
   });
-  const master = await makeStation(site.id,'Master A',2);
+  const master = await makeStation(site.id,'Master A',4);
   const second = await makeStation(site.id,'Master B',1);
   const unmanaged = await makeStation(extra.id,'Unmanaged',1);
   const a = await connect(master.credentials[0],2);
+  await statusOf(a,2,'Faulted');
+  await statusOf(a,3,'Unavailable');
   let b = await connect(second.credentials[0],1);
   const outside = await connect(unmanaged.credentials[0],1);
   const path = '/api/load-management/'+site.id;
@@ -151,12 +155,27 @@ try {
   await change({action:'enable',confirmed:true},409);
   b.number = 2;
   const failed = await change({action:'check'});
-  assert(failed.checks.some(check => check.error));
+  assert.match(failed.checks.find(check=>check.identity===b.identity).error,/2 Connectoren.*1/);
   assert.equal(failed.plans[0].checkedAt,null);
   b.number = 1;
+  a.number = null;
+  a.rejectComposite = true;
+  const rejected = await change({action:'check'});
+  const unconfirmed = rejected.checks.find(check=>check.identity===a.identity);
+  assert.match(unconfirmed.error,/Gesamtprofil für Connector 0/);
+  assert.match(unconfirmed.warnings[0],/keine Connector-Anzahl/);
+  assert.equal(rejected.plans[0].checkedAt,null);
+  a.rejectComposite = false;
+  a.number = 2;
   const checked = await change({action:'check'});
   assert(checked.checks.every(check => !check.error));
+  const aCheck = checked.checks.find(check=>check.identity===a.identity);
+  assert.match(aCheck.warnings[0],/2 Connectoren.*4/);
   assert.equal(a.commands.some(command=>command.action==='SetChargingProfile'),false);
+  const unchanged = await change(save);
+  assert.equal(unchanged.plans[0].revision,checked.plans[0].revision);
+  assert.equal(unchanged.plans[0].checkedAt,checked.plans[0].checkedAt);
+  assert.deepEqual(unchanged.plans[0].checks,checked.checks);
 
   const email='admin-'+randomUUID()+'@example.test',password='Load-Test-'+randomUUID();
   const invite = await post('/api/invitations',{tenantId,name:'Load observer',email,role:'admin',pointIds:[]});
@@ -169,6 +188,7 @@ try {
   await request(path,{cookie:admin,status:403,body:{tenantId,revision,action:'enable',confirmed:true}});
   assert.deepEqual(await fetchPlans(otherAdmin),[]);
   assert.equal((await fetchPlans(admin))[0].connections,undefined);
+  assert.equal((await fetchPlans(admin))[0].checks,undefined);
   await change({action:'enable',confirmed:true});
   await waitFor(async () => (await current()).status==='active','zero amp baselines were not verified');
   assert.equal(offered(a),0);
@@ -204,10 +224,31 @@ try {
 
   // An explicit user pause uses its existing transaction profile; the separate
   // load management cap stays installed during pause, resume and stop.
-  await pool.query('UPDATE cv_chargepoints SET freecharge_enabled=true WHERE id=$1',[master.points[0].id]);
+  await pool.query('UPDATE cv_chargepoints SET freecharge_enabled=true WHERE id=ANY($1::uuid[])',
+    [master.points.slice(0,2).map(point=>point.id)]);
   const tx = await a.call('StartTransaction',{connectorId:1,idTag:'CV-FREECHARGE',meterStart:100,timestamp:timestamp()});
   assert.equal(tx.idTagInfo.status,'Accepted');
   await statusOf(a,1,'Charging');
+  const slave = await a.call('StartTransaction',{connectorId:2,idTag:'CV-FREECHARGE',meterStart:200,timestamp:timestamp()});
+  assert.equal(slave.idTagInfo.status,'Accepted');
+  await statusOf(a,2,'Charging');
+  await statusOf(a,2,'Faulted');
+  await waitFor(async () => offered(a)===16 && offered(b)===0 && (await current()).status==='active',
+    'the remaining connector did not keep its charging budget');
+  const setAvailable = enabled => request('/api/structure/points/'+master.points[1].id,
+    {method:'PATCH',body:{tenantId,enabled}});
+  await setAvailable(false);
+  await statusOf(a,2,'Charging'); // Simulator keeps the transaction open and reports an old charging state.
+  await delay(4500);
+  const {rows:[aUnit]} = await pool.query('SELECT demand FROM cv_load_units WHERE site_id=$1 AND identity=$2',
+    [site.id,a.identity]);
+  assert.equal(aUnit.demand,1,'a locked connector with an open transaction must not consume a demand slot');
+  assert.equal(offered(a),16);
+  await setAvailable(true);
+  await waitFor(async () => offered(a)===18 && (await current()).status==='active',
+    'the returning connector did not rejoin load management');
+  await a.call('StopTransaction',{transactionId:slave.transactionId,meterStop:230,timestamp:timestamp()});
+  await statusOf(a,2,'Available');
   const control = command => request('/api/ocpp/control',{body:{tenantId,pointId:master.points[0].id,command}});
   const command = async action => {
     // The existing bridge permits one in-flight command on each socket.
@@ -239,7 +280,7 @@ try {
   }
   assert.equal(outside.commands.length,0);
   const audit = await pool.query('SELECT action FROM cv_load_plan_changes WHERE site_id=$1 ORDER BY id',[site.id]);
-  assert.deepEqual(audit.rows.map(row=>row.action),['save','check','check','enable','disable']);
+  assert.deepEqual(audit.rows.map(row=>row.action),['save','check','check','check','enable','disable']);
   console.log('PASS site budgets, chain caps, role isolation, rejected/offline reductions, recovery, and manual OCPP controls');
 } finally {
   for (const socket of sockets) socket.terminate();

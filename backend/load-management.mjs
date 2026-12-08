@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {validUuid} from './test-rfid.mjs';
 import {
   allocateCurrent, leaseSeconds, loadError, parseLoadPlan, profileId, profileStack,
@@ -106,7 +107,7 @@ async function readBody(req) {
 async function inventory(db, tenantId, siteId, plan) {
   const groups = new Map(plan.groups.flatMap((group, index) => group.stationIds.map(id => [id, index])));
   const {rows} = await db.query(`
-    SELECT s.id AS station_id,s.tenant_id,s.name,s.is_simulator,p.ocpp_identity AS identity,
+    SELECT s.id AS station_id,s.tenant_id,s.name,s.is_simulator,s.topology,p.ocpp_identity AS identity,
       count(p.id)::int AS point_count, min(p.connector_number) AS first_connector,
       max(p.connector_number) AS last_connector,c.identity IS NOT NULL AS provisioned
     FROM cv_stations s LEFT JOIN cv_chargepoints p ON p.tenant_id=s.tenant_id AND p.station_id=s.id
@@ -125,15 +126,40 @@ async function inventory(db, tenantId, siteId, plan) {
   return assigned.map(row => ({...row, group_index: groups.get(row.station_id)}));
 }
 
-function configurationSupportsCap(response, pointCount) {
-  if (!Array.isArray(response?.configurationKey)) return false;
-  const fields = new Map(response.configurationKey.map(item => [item?.key, item?.value]));
+function checkConfiguration(result, unit) {
+  const problems = [], warnings = [];
+  const config = result.response?.configurationKey;
+  if (!Array.isArray(config))
+    return {problems:['OCPP-Konfiguration nicht lesbar' + (result.error ? ' (' + result.error + ').' : '.')],warnings};
+  const fields = new Map(config.map(item => [item?.key, item?.value]));
   const has = (key, expected) => String(fields.get(key) ?? '').split(',').map(x => x.trim()).includes(expected);
-  return has('SupportedFeatureProfiles', 'SmartCharging') &&
-    has('ChargingScheduleAllowedChargingRateUnit', 'Current') &&
-    Number(fields.get('ChargeProfileMaxStackLevel')) >= profileStack &&
-    Number(fields.get('ChargingScheduleMaxPeriods')) >= 2 &&
-    Number(fields.get('NumberOfConnectors')) === pointCount;
+  if (!has('SupportedFeatureProfiles', 'SmartCharging'))
+    problems.push('Die Wallbox meldet keine Smart-Charging-Unterstützung.');
+  if (!has('ChargingScheduleAllowedChargingRateUnit', 'Current'))
+    problems.push('Ladeprofile in Ampere werden nicht bestätigt.');
+  if (!(Number(fields.get('ChargeProfileMaxStackLevel')) >= profileStack))
+    problems.push('Profilstufe ' + profileStack + ' wird nicht bestätigt.');
+  if (!(Number(fields.get('ChargingScheduleMaxPeriods')) >= 2))
+    problems.push('Mindestens zwei Profilperioden werden nicht bestätigt.');
+
+  const reported = fields.get('NumberOfConnectors')?.trim();
+  const count = Number(reported);
+  const shared = unit.topology === 'shared' && unit.point_count > 1;
+  // A verified connector-0 cap also covers temporarily unavailable slaves.
+  if (!reported && shared) {
+    warnings.push('Der Master meldet keine Connector-Anzahl. In ChargeVisor eingerichtet: ' + unit.point_count + '.');
+  } else if (!/^\d+$/.test(reported || '') || !Number.isSafeInteger(count) || count < 1) {
+    problems.push('Die Wallbox meldet keine gültige Connector-Anzahl.');
+  } else if (count !== unit.point_count) {
+    const message = 'OCPP meldet ' + count + ' Connectoren. In ChargeVisor eingerichtet: ' + unit.point_count + '.';
+    if (shared && count < unit.point_count) warnings.push(message);
+    else problems.push(message);
+  }
+  return {problems, warnings};
+}
+
+function checkResults(proof) {
+  return (proof || []).map(({identity,error,warnings}) => ({identity,error,warnings}));
 }
 
 function send(res, status, data) {
@@ -180,7 +206,7 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
       const status = row.state === 'active' && unconfirmed ? 'degraded' : row.state;
       return {siteId: row.site_id, status, groups, siteLimitA: row.plan.siteLimitA,
         ...(technical ? {
-          revision: row.revision, state: row.state, checkedAt: row.checked_at,
+          revision: row.revision, state: row.state, checkedAt: row.checked_at, checks: checkResults(row.proof),
           connections: siteUnits.map(unit => ({identity: unit.identity, reservedA: unit.reserved_a,
             confirmedA: confirmed(unit, online(unit), instant) ? unit.confirmed_a : null,
             lastConfirmedAt: unit.confirmed_at, error: online(unit) && !validFirmware(online(unit), unit) ? 'FirmwareChanged' : unit.error}))
@@ -205,14 +231,15 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
         return {identity: unit.identity, error: 'OCPP-Bootdaten oder vollständige Connector-Zuordnung fehlen.'};
       const key = ctx.loadKey;
       const result = await bridge.loadManagementCommand(unit, key, 'GetConfiguration', {key: configKeys});
-      if (!configurationSupportsCap(result.response, unit.point_count))
-        return {identity: unit.identity, error: 'Smart Charging in A, zwei Profilperioden oder Connector-Anzahl nicht bestätigt.'};
+      const {problems, warnings} = checkConfiguration(result, unit);
+      if (problems.length) return {identity: unit.identity, error: problems.join(' '), warnings};
       const schedule = await bridge.loadManagementCommand(unit, key, 'GetCompositeSchedule', compositeRequest);
       if (schedule.response?.status !== 'Accepted' || schedule.response.connectorId !== 0 ||
           schedule.response.chargingSchedule?.chargingRateUnit !== 'A' ||
           !schedule.response.chargingSchedule.chargingSchedulePeriod?.length || online(unit)?.loadKey !== key)
-        return {identity: unit.identity, error: 'OCPP-Gesamtprofil für Connector 0 in A nicht lesbar.'};
-      return {identity: unit.identity, stationId: unit.station_id, pointCount: unit.point_count, key, fingerprint: fingerprint(ctx)};
+        return {identity: unit.identity, error: 'OCPP-Gesamtprofil für Connector 0 in A nicht lesbar.', warnings};
+      return {identity: unit.identity, stationId: unit.station_id, pointCount: unit.point_count,
+        key, fingerprint: fingerprint(ctx), warnings};
     }));
   }
 
@@ -249,6 +276,7 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
       if (action === 'save') {
         const units = await inventory(db, tenantId, siteId, plan);
         plan.simulation = units[0].is_simulator;
+        if (row && isDeepStrictEqual(row.plan, plan)) return;
         await db.query(`INSERT INTO cv_load_plans(site_id,tenant_id,plan) VALUES($1,$2,$3)
           ON CONFLICT(site_id) DO UPDATE SET plan=EXCLUDED.plan,proof=NULL,checked_at=NULL,
             revision=cv_load_plans.revision+1`, [siteId, tenantId, plan]);
@@ -289,7 +317,7 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
       await db.query('INSERT INTO cv_audit(actor_id,tenant_id,action,target_id) VALUES($1,$2,$3,$4)',
         [actor.id, tenantId, 'load_management_' + action, siteId]);
     });
-    return {plans: await list(tenantId, true), ...(proof ? {checks: proof.map(({identity, error}) => ({identity, error}))} : {})};
+    return {plans: await list(tenantId, true), ...(proof ? {checks: checkResults(proof)} : {})};
   }
 
   async function handle(req, res, path) {
@@ -331,7 +359,8 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
         LEFT JOIN cv_ocpp_transactions t ON t.identity=u.identity AND t.tenant_id=u.tenant_id
           AND t.connector_id=p.connector_number AND t.stopped_at IS NULL
         WHERE p.tenant_id=u.tenant_id AND p.station_id=u.station_id AND p.ocpp_identity=u.identity
-          AND ((t.id IS NULL AND p.enabled AND l.status='Preparing' AND l.last_seen>=now()-interval '3 minutes')
+          AND p.enabled
+          AND ((t.id IS NULL AND l.status='Preparing' AND l.last_seen>=now()-interval '3 minutes')
           OR (t.id IS NOT NULL AND NOT t.remote_paused AND COALESCE(l.status NOT IN ('Unavailable','Faulted','Finishing','Available'),true)))
       ) d ON true
       WHERE u.site_id=$1 AND u.tenant_id=$2 ORDER BY u.identity`, [row.site_id, row.tenant_id])).rows;
