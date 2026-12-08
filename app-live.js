@@ -805,12 +805,22 @@
   }
 
   const loadStatus={
-    draft:'Lastmanagement aus',arming:'Lastmanagement wird eingerichtet',active:'Lastmanagement aktiv',
+    draft:'Gespeichert · Lastmanagement aus',arming:'Lastmanagement wird eingerichtet',active:'Lastmanagement aktiv',
     degraded:'Lastmanagement: Regelung nicht bestätigt',releasing:'Lastmanagement wird deaktiviert'
   };
 
+  function loadLimitPower(values){
+    const amps=values.map(Number);
+    if(amps.length!==3||!amps.every(value=>Number.isInteger(value)&&value>=1&&value<=2000))return '';
+    // Same conservative phase budget as the server, expressed at 230 V per phase.
+    const effective=Math.min(...amps);
+    const power=(effective*690/1000).toLocaleString(locale(),{minimumFractionDigits:1,maximumFractionDigits:1});
+    const perPhase=locale().startsWith('de')?'je Phase (dreiphasig)':'per phase (three-phase)';
+    return '≈ '+power+' kW · '+effective+' A '+perPhase;
+  }
+
   function loadManagementSummary(plan){
-    const amps=values=>values.map((value,i)=>'L'+(i+1)+' '+value+' A').join(' · ');
+    const amps=values=>values.map((value,i)=>'L'+(i+1)+' '+value+' A').join(' · ')+' · '+loadLimitPower(values);
     const groups=plan.groups.map(group=>'<li><strong>'+esc(group.name)+'</strong> · '+esc(amps(group.limitA))+
       (plan.state!=='draft'&&plan.status!=='draft'?' · '+group.reservedA+' A reserviert je Phase':'')+
       (group.waiting?' · '+countLabel(group.waiting,'Ladepunkt wartet','Ladepunkte warten')+' auf Leistung':'')+'</li>').join('');
@@ -837,9 +847,13 @@
     const blankGroup=(name='',stationIds=[])=>({name,stationIds,limitA:['','',''],minPointA:6,maxPointA:16});
     let groups=plan?.groups||[blankGroup(stations.length===1?stations[0].name:'',stations.map(station=>station.id))];
     let siteLimit=plan?.siteLimitA||null;
-    const limitFields=values=>'<div class="cv-load-phases">'+[0,1,2].map(i=>'<label> L'+(i+1)+' (A)'+
-      '<input type="number" inputmode="numeric" step="1" min="1" max="2000" name="phaseLimit" value="'+
-      esc(values?.[i]??'')+'" required></label>').join('')+'</div>';
+    const limitFields=values=>{
+      const power=loadLimitPower(values);
+      return '<div data-load-limits><div class="cv-load-phases">'+[0,1,2].map(i=>'<label> L'+(i+1)+' (A)'+
+        '<input type="number" inputmode="numeric" step="1" min="1" max="2000" name="phaseLimit" value="'+
+        esc(values[i]??'')+'" required></label>').join('')+'</div>'+
+        '<p class="inline-help" aria-live="polite" data-load-power'+(power?'':' hidden')+'>'+esc(power)+'</p></div>';
+    };
     const checkReport=checks?'<ul>'+checks.map(unit=>'<li>'+esc(unit.identity||'Ladestation')+' · '+
       esc(unit.error||'OCPP-Prüfung bestanden')+'</li>').join('')+'</ul>':'';
     const freshCheck=plan?.checkedAt && Date.now()-new Date(plan.checkedAt)<900000;
@@ -856,13 +870,14 @@
     if(!stations.length){toast('Für diesen Standort zuerst eine Ladestation anlegen.');return;}
     const close=modal('Lastmanagement · '+site.name,
       '<form id="loadManagementForm">'+
-      (draft?'<div id="loadManagementFields"></div>'+
+      (draft?(plan?'<p id="loadManagementSaved"><strong>'+esc(loadStatus.draft)+'</strong></p>':'')+
+        '<div id="loadManagementFields"></div>'+
         '<p class="inline-help">Das Gruppenlimit gilt am gemeinsamen Abgang. Ein Standortlimit begrenzt alle Gruppen zusammen. Die einzelnen Wallboxgrenzen bleiben am Gerät eingestellt.</p>'+
         (freshCheck?confirmation:'')+checkReport:
         loadManagementSummary(plan)+(activeConnections?'<ul>'+activeConnections+'</ul>':'')+(complete?'':confirmation))+
       '<p id="loadManagementMessage" class="inline-help" role="status"></p>'+
       '<div class="modal-actions"><button type="button" class="btn ghost" data-close-modal>Schließen</button>'+
-      (draft?actions('Entwurf speichern','save')+(plan?actions('OCPP prüfen','check'):'')+
+      (draft?actions('Einstellungen speichern','save')+(plan?actions('OCPP prüfen','check'):'')+
         (freshCheck?actions('Lastmanagement aktivieren','enable'):''):
         complete?actions('Status aktualisieren','reload'):actions('Lastmanagement deaktivieren','disable'))+
       '</div></form>');
@@ -896,11 +911,21 @@
     }
     function markDirty(){
       for(const button of form.querySelectorAll('[data-load-action="check"],[data-load-action="enable"]'))button.disabled=true;
-      message.textContent='Entwurf speichern, bevor du die Regelung prüfst.';
+      const saved=$('loadManagementSaved');
+      if(saved)saved.textContent='Ungespeicherte Änderungen';
+      message.textContent='Speichere die Einstellungen vor der OCPP-Prüfung.';
     }
     if(fields){
       draw();
-      fields.addEventListener('input',markDirty);
+      fields.addEventListener('input',event=>{
+        const limits=event.target.closest('[data-load-limits]');
+        if(limits){
+          const power=limits.querySelector('[data-load-power]');
+          power.textContent=loadLimitPower(readLimits(limits));
+          power.hidden=!power.textContent;
+        }
+        markDirty();
+      });
       fields.addEventListener('change',event=>{
         if(event.target.name!=='useSiteLimit')return;
         readForm();

@@ -226,7 +226,7 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
       const row = await first(pool,
         "SELECT * FROM cv_load_plans WHERE site_id=$1 AND tenant_id=$2 AND state='draft' AND revision=$3",
         [siteId, tenantId, revision]);
-      if (!row) loadError(409, 'Bitte den aktuellen Entwurf laden.');
+      if (!row) loadError(409, 'Bitte die aktuell gespeicherten Einstellungen laden.');
       proof = await preflight(row);
     }
 
