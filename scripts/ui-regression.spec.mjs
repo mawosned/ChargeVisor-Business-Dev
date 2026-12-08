@@ -1149,7 +1149,7 @@ test('Superadmin configures site load management with per-phase limits, then ver
       expect(body.confirmed).toBe(true);
       Object.assign(plans[0],{state:'arming',status:'arming',revision:2});
     }
-    const checks=body?.action==='check'?[{identity:'cvci000001'}]:undefined;
+    const checks=body?.action==='check'?[{identity:'cvci000001',warnings:['OCPP meldet 2 Connectoren. In ChargeVisor eingerichtet: 3.']}]:undefined;
     await route.fulfill({json:{plans,checks}});
   });
   await page.goto('/app');
@@ -1173,6 +1173,7 @@ test('Superadmin configures site load management with per-phase limits, then ver
   await expect(form.getByRole('button',{name:'OCPP prüfen'})).toBeVisible();
   await form.getByRole('button',{name:'OCPP prüfen'}).click();
   await expect(form.getByText('cvci000001 · OCPP-Prüfung bestanden')).toBeVisible();
+  await expect(form.getByText('OCPP meldet 2 Connectoren. In ChargeVisor eingerichtet: 3.')).toBeVisible();
   await form.getByRole('checkbox',{name:/Anschlussgrenzen/}).check();
   await page.screenshot({path:'ui-regression-load-management-setup.png',animations:'disabled'});
   await form.getByRole('button',{name:'Lastmanagement aktivieren'}).click();
