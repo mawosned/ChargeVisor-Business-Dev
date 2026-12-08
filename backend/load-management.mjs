@@ -13,6 +13,7 @@ const configKeys = [
 const compositeRequest = {connectorId: 0, duration: leaseSeconds + 30, chargingRateUnit: 'A'};
 const sleepBetweenRuns = 4000;
 const maxConnections = 64;
+const fieldTestSeconds = 120;
 
 export async function ensureLoadManagementSchema(pool) {
   if (!pool) return;
@@ -31,6 +32,7 @@ export async function ensureLoadManagementSchema(pool) {
       UNIQUE(site_id,tenant_id),
       FOREIGN KEY(site_id,tenant_id) REFERENCES cv_sites(id,tenant_id) ON DELETE CASCADE
     );
+    ALTER TABLE cv_load_plans ADD COLUMN IF NOT EXISTS field_test_until timestamptz;
     CREATE INDEX IF NOT EXISTS cv_load_plans_active ON cv_load_plans(last_run_at) WHERE state<>'draft';
     CREATE INDEX IF NOT EXISTS cv_load_plans_tenant ON cv_load_plans(tenant_id);
     CREATE TABLE IF NOT EXISTS cv_load_units (
@@ -246,9 +248,9 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
   }
 
   async function beforeTopologyChange(db, {tenantId, siteId, stationId}) {
-    const row = await first(db, 'SELECT state,plan FROM cv_load_plans WHERE site_id=$1 AND tenant_id=$2',
+    const row = await first(db, 'SELECT state,plan,field_test_until FROM cv_load_plans WHERE site_id=$1 AND tenant_id=$2',
       [siteId, tenantId]);
-    if (row && row.state !== 'draft' && (row.plan.siteLimitA ||
+    if (row && (row.state !== 'draft' || row.field_test_until > new Date()) && (row.plan.siteLimitA ||
         row.plan.groups.some(group => group.stationIds.includes(stationId))))
       loadError(409, 'Lastmanagement für den betroffenen Anschluss vor der Erweiterung deaktivieren.');
   }
@@ -290,7 +292,7 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
 
   async function change(tenantId, siteId, actor, input) {
     const {action, revision} = input;
-    if (!['save', 'check', 'enable', 'disable'].includes(action) || !Number.isInteger(revision) || revision < 0)
+    if (!['save', 'check', 'enable', 'disable', 'field-test'].includes(action) || !Number.isInteger(revision) || revision < 0)
       loadError(400, 'Aktion oder Versionsstand ungültig.');
     const next = action === 'save' ? parseLoadPlan(input) : null;
     let proof;
@@ -302,6 +304,7 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
       proof = await preflight(row);
     }
 
+    let fieldTest;
     await atomic(pool, async db => {
       const tenant = await first(db, 'SELECT status FROM cv_tenants WHERE id=$1 AND deleted_at IS NULL FOR UPDATE', [tenantId]);
       if (!tenant || (tenant.status !== 'active' && action !== 'disable'))
@@ -317,6 +320,8 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
       if (action === 'disable' && !['arming','active'].includes(row.state))
         loadError(409, 'Lastmanagement läuft bereits aus oder ist deaktiviert.');
 
+      if (row?.field_test_until > new Date())
+        loadError(409, 'Der befristete Profiltest läuft noch.');
       const plan = next || row.plan;
       if (action === 'save') {
         const units = await inventory(db, tenantId, siteId, plan);
@@ -329,6 +334,25 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
         await db.query(`UPDATE cv_load_plans SET proof=$3,
           checked_at=CASE WHEN $4 THEN now() ELSE NULL END WHERE site_id=$1 AND tenant_id=$2`,
           [siteId, tenantId, JSON.stringify(proof), proof.every(unit => !unit.error)]);
+      } else if (action === 'field-test') {
+        const units = await inventory(db, tenantId, siteId, plan);
+        const [unit] = units;
+        const ctx = unit && online(unit);
+        if (units.length !== 1 || unit.topology !== 'shared' || unit.point_count < 2 ||
+            !unit.provisioned || unit.first_connector !== 1 || unit.last_connector !== unit.point_count || !ctx)
+          loadError(409, 'Profiltest benötigt eine verbundene Ladekette mit mindestens zwei zugeordneten Ladepunkten.');
+        const caps = plan.groups[unit.group_index].limitA.concat(plan.siteLimitA || []);
+        if (input.confirmed !== true || !Number.isInteger(input.testAmps) ||
+            input.testAmps < 6 || input.testAmps > Math.min(...caps))
+          loadError(400, 'Bestätigung und ein Testlimit zwischen 6 A und dem kleinsten gespeicherten Phasenlimit sind erforderlich.');
+        const now = Date.now();
+        const payload = stationProfile(input.testAmps, now, 0);
+        payload.csChargingProfiles.validTo = new Date(now + fieldTestSeconds * 1000).toISOString();
+        payload.csChargingProfiles.chargingSchedule.duration = fieldTestSeconds + 5;
+        payload.csChargingProfiles.chargingSchedule.chargingSchedulePeriod = [{startPeriod: 0, limit: input.testAmps}];
+        await db.query(`UPDATE cv_load_plans SET field_test_until=$3 WHERE site_id=$1 AND tenant_id=$2`,
+          [siteId, tenantId, payload.csChargingProfiles.validTo]);
+        fieldTest = {unit, key: ctx.loadKey, payload};
       } else if (action === 'enable') {
         if (input.confirmed !== true || !row.checked_at || Date.now() - row.checked_at > 900000)
           loadError(409, 'OCPP-Prüfung und Bestätigung der Inbetriebnahme erforderlich.');
@@ -356,13 +380,19 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
         await db.query(`UPDATE cv_load_plans SET state='releasing',revision=revision+1,last_run_at=NULL,
           checked_at=NULL,proof=NULL WHERE site_id=$1 AND tenant_id=$2`, [siteId, tenantId]);
       }
-      const newRevision = revision + (action === 'check' ? 0 : 1);
+      const newRevision = revision + (['check', 'field-test'].includes(action) ? 0 : 1);
       await db.query(`INSERT INTO cv_load_plan_changes(site_id,tenant_id,actor_id,revision,action,plan)
-        VALUES($1,$2,$3,$4,$5,$6)`, [siteId, tenantId, actor.id, newRevision, action, plan]);
+        VALUES($1,$2,$3,$4,$5,$6)`, [siteId, tenantId, actor.id, newRevision, action, fieldTest ? {...plan, testAmps: input.testAmps, testUntil: fieldTest.payload.csChargingProfiles.validTo} : plan]);
       await db.query('INSERT INTO cv_audit(actor_id,tenant_id,action,target_id) VALUES($1,$2,$3,$4)',
         [actor.id, tenantId, 'load_management_' + action, siteId]);
     });
-    return {plans: await list(tenantId, true), ...(proof ? {checks: checkResults(proof)} : {})};
+    let testResult;
+    if (fieldTest) {
+      const result = await bridge.loadManagementCommand(fieldTest.unit, fieldTest.key, 'SetChargingProfile', fieldTest.payload);
+      testResult = {status: result.response?.status || result.error || 'InvalidResponse',
+        until: fieldTest.payload.csChargingProfiles.validTo};
+    }
+    return {plans: await list(tenantId, true), ...(testResult ? {testResult} : {}), ...(proof ? {checks: checkResults(proof)} : {})};
   }
 
   async function handle(req, res, path) {
