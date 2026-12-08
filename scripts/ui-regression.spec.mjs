@@ -1133,3 +1133,72 @@ test('only superadmin can request and download a received Lumina diagnosis',asyn
   await expect(page.getByRole('link',{name:'Diagnosepaket herunterladen'})).toHaveAttribute('href',/download=1$/);
   expect(requests).toBe(1);expect(refreshes).toBe(3);
 });
+
+test('Superadmin configures site load management with per-phase limits, then verifies and enables it',async({page})=>{
+  await mockBackend(page);
+  let plans=[];
+  await page.route('**/api/load-management**',async route=>{
+    const body=route.request().postData()?route.request().postDataJSON():null;
+    if(body?.action==='save'){
+      expect(body.siteLimitA).toEqual([32,30,28]);
+      expect(body.groups[0]).toMatchObject({name:'Gemeinsamer Abgang',stationIds:[STATION],limitA:[32,32,32]});
+      plans=[{siteId:SITE,state:'draft',status:'draft',revision:1,groups:body.groups,siteLimitA:body.siteLimitA}];
+    }
+    if(body?.action==='check')plans[0].checkedAt=new Date().toISOString();
+    if(body?.action==='enable'){
+      expect(body.confirmed).toBe(true);
+      Object.assign(plans[0],{state:'arming',status:'arming',revision:2});
+    }
+    const checks=body?.action==='check'?[{identity:'cvci000001'}]:undefined;
+    await route.fulfill({json:{plans,checks}});
+  });
+  await page.goto('/app');
+  await page.locator('[data-page="sites"]').click();
+  await page.getByRole('button',{name:'Lastmanagement einrichten'}).click();
+  const form=page.getByRole('dialog',{name:'Lastmanagement · Tiefgarage Test'});
+  await expect(form).toBeVisible();
+  await form.getByRole('checkbox',{name:'Zusätzliches Standortlimit'}).check();
+  for(const [i,value] of ['32','30','28'].entries())
+    await form.locator('[data-site-limit] input').nth(i).fill(value);
+  await form.getByLabel('Name der Ladegruppe').fill('Gemeinsamer Abgang');
+  for(const input of await form.locator('[data-load-group] [name="phaseLimit"]').all())await input.fill('32');
+  await form.getByRole('button',{name:'Entwurf speichern'}).click();
+  await expect(form.getByRole('button',{name:'OCPP prüfen'})).toBeVisible();
+  await form.getByRole('button',{name:'OCPP prüfen'}).click();
+  await expect(form.getByText('cvci000001 · OCPP-Prüfung bestanden')).toBeVisible();
+  await form.getByRole('checkbox',{name:/Anschlussgrenzen/}).check();
+  await page.screenshot({path:'ui-regression-load-management-setup.png',animations:'disabled'});
+  await form.getByRole('button',{name:'Lastmanagement aktivieren'}).click();
+  await expect(form).toHaveCount(0);
+  await expect(page.locator('.cv-load-summary')).toContainText('Lastmanagement wird eingerichtet');
+});
+
+test('Customer admin reads current load management at its site without any controls',async({page})=>{
+  await mockBackend(page,'admin');
+  let managed=false;
+  await page.route('**/api/ocpp/live**',async route=>{
+    const station={station_id:STATION,identity:'cvci000001',connected:true,simulated:true,
+      last_seen:new Date().toISOString()};
+    const connectors=['Charging','SuspendedEVSE','Available'].map((status,i)=>({
+      ...station,connector_id:i+1,status,energy_wh:3200
+    }));
+    await route.fulfill({json:{live:[station],connectors,loadManagement:managed?[{siteId:SITE,status:'active',
+      siteLimitA:null,groups:[{name:'Gemeinsamer Abgang',limitA:[32,32,32],stationIds:[STATION],
+        reservedA:16,waiting:1}]}]:[]}});
+  });
+  await page.goto('/app');
+  await page.locator('[data-page="sites"]').click();
+  await expect(page.locator(LUMINA_IMAGE).first()).toBeVisible();
+  await expect(page.locator('.cv-load-summary')).toHaveCount(0);
+  await page.screenshot({path:'ui-regression-load-management-before.png',animations:'disabled'});
+  managed=true;
+  await page.reload();
+  await page.locator('[data-page="sites"]').click();
+  const status=page.locator('.cv-load-summary');
+  await expect(status).toContainText('Lastmanagement aktiv');
+  await expect(status).toContainText('1 Ladepunkt wartet auf Leistung');
+  await expect(page.locator('[data-load-management]')).toHaveCount(0);
+  await expect(page.locator('.station-group-title')).toContainText('Ladegruppe Gemeinsamer Abgang');
+  await expect(page.locator(LUMINA_IMAGE).first()).toBeVisible();
+  await page.screenshot({path:'ui-regression-load-management-admin.png',animations:'disabled'});
+});

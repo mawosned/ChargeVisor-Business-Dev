@@ -1,0 +1,23 @@
+# Festes Lastmanagement in ChargeVisor Business
+
+Der Superadmin öffnet **Standorte & Ladepunkte**, klappt den Standort auf und wählt **Lastmanagement einrichten**. Der Kunden-Admin sieht am eigenen Standort den Status, die zugehörigen Ladegruppen und deren Budget. Die Bearbeitung ist in der API auf Superadmins beschränkt. Die Rollenvorschau verwendet dieselbe Leseansicht.
+
+1. Jede Ladegruppe enthält die Ladestationen eines gemeinsamen Stromkreises. Eine Master-/Slave-Kette wird als ganze Ladestation ausgewählt. Für mehrere Abgänge am gleichen Standortanschluss zusätzlich das gemeinsame Standortlimit setzen und alle Ladestationen zuordnen.
+2. Die für das Laden freigegebenen Grenzen in **A pro Netzphase** eintragen, dazu den Mindeststrom und den Planwert für den Maximalstrom je Ladepunkt. Bei asymmetrischen Grenzen verwendet V1 die niedrigste Phasengrenze. Die tatsächlichen Einzelgrenzen gelten in der Wallbox.
+3. **Entwurf speichern** und **OCPP prüfen**. Der lesende Test prüft Smart Charging in A, Profilstufe und Profilperioden, Connector-Anzahl, Firmware und ein lesbares Gesamtprofil auf Connector 0. Ein Entwurf sendet keine Stromvorgaben.
+4. Die Inbetriebnahme am tatsächlichen Stromkreis bestätigen und **Lastmanagement aktivieren**. Vor dem ersten Aufschalten laufende Ladevorgänge beenden. Der Status wechselt nach bestätigtem Ausgangsprofil aller Verbindungen von **wird eingerichtet** auf **aktiv**. Bei fehlender Bestätigung erscheint der betroffene Status im Standort und in den technischen Details für Walectra.
+
+## Regelung und Inbetriebnahme
+
+- ChargeVisor verteilt das feste Budget zwischen OCPP-Verbindungen anhand des Ladebedarfs. Bei einem gemeinsamen Master limitiert ein `ChargePointMaxProfile` auf Connector 0 die Summe. Der Master verteilt sie lokal auf seine Connectoren. Unterhalb des Mindeststroms wartet ein Anschluss. Bei knappem Budget wechselt die Reihenfolge zwischen Verbindungen in Zehn-Minuten-Intervallen.
+- ChargeVisor reserviert jedes möglicherweise wirksame Limit vor dem Senden in PostgreSQL. Ablehnung, Zeitüberschreitung oder eine getrennte Verbindung geben keinen Strom für andere Stationen frei. Eine bestätigte Senkung setzt die Reserve nach 12 Sekunden frei. Eine ersetzte Verbindung bestätigt ihr Profil erneut. Geänderte Firmware braucht eine erneute Inbetriebnahme.
+- Das eigene Profil (ID `2147483641`, `ChargePointMaxProfile`, Stack 1) läuft nach 90 Sekunden ohne Verlängerung in eine dauerhafte 0-A-Periode. Der Server verlängert wirksame positive Limits normalerweise alle 30 Sekunden. Ein Profil gilt im Portal als bestätigt, wenn die Station den Schreibbefehl angenommen hat und ein passender Gesamtplan ausgelesen wurde. Die elektrische Wirkung und der Wiederanlauf sind am realen Gerät zu messen.
+- Vor Aktivierung Anschlusswerte, Phasen, lokale Geräteobergrenzen, Verteilung unter Last, freie Profilstufe sowie den 0-A-Rückfall bei Internetverlust und Geräte-Neustart vor Ort prüfen. Der örtliche elektrische Schutz muss unabhängig von ChargeVisor funktionieren. Für Anlagen mit eigener Regelung die Zuständigkeit für das OCPP-Gesamtprofil vorab klären.
+- **Deaktivieren** erfordert eine Bestätigung der weiterhin wirksamen lokalen Schutzgrenzen. ChargeVisor entfernt ausschließlich seine Profil-ID. Bei einer getrennten Station bleibt der Status **wird deaktiviert**, bis die Entfernung auf der verbundenen Station bestätigt ist. Vor Umbau oder Archivierung der Anlage die Deaktivierung abschließen. Für eine Änderung von aktiven Budgets oder Gruppenzuordnungen zuerst deaktivieren und erneut prüfen.
+- Gruppen decken den fest freigegebenen Ladestrom ab. Es gibt keine Gebäudezähler-Regelung, Phasenumschaltung oder Änderung an externen Modbus-Vorgaben in dieser Version.
+
+## Nachvollziehbarkeit und Tests
+
+- `GET /api/load-management?tenantId=…` liefert den mandantenbezogenen Status. `POST /api/load-management/{siteId}` verarbeitet die versionierten Aktionen `save`, `check`, `enable` und `disable` für Superadmins. `/api/ocpp/live` liefert den Status im bestehenden Aktualisierungszyklus an Admins und Superadmins.
+- `cv_load_plan_changes` dokumentiert Entwurf, Prüfung, Aktivierung und Deaktivierung mit Nutzer, Zeitpunkt und den jeweiligen Einstellungen. `cv_load_units` speichert bestätigte und reservierte Limits sowie den letzten Fehler. Die Migration ist additiv und legt keine aktiven Pläne an.
+- Die bestehenden Ladebefehle behalten ihre Transaktionsprofile. Die Tests decken Mandantenisolation, beide Portalrollen, Lastverteilung, Reconnect, fehlgeschlagene Senkungen und das gezielte Entfernen des Lastmanagementprofils ab. Der Desktop-Simulator meldet die Smart-Charging-Fähigkeiten und den Gesamtplan inklusive Rückfallperiode für Tests mit separaten Teststationen.

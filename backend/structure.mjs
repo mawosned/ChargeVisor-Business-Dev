@@ -130,7 +130,7 @@ export async function ensureStructureSchema(pool){
   if(!pool)return;
   await transaction(pool,async c=>{for(const stmt of ddl)await c.query(stmt);});
 }
-export function createStructureApi(env,{pool,getActor}){
+export function createStructureApi(env,{pool,getActor,beforeTopologyChange}){
   const origin=()=>String(env.CV_PUBLIC_URL||'').replace(/[/]$/,'');
   const scope=(a,wanted)=>{
     if(a.role==='superadmin'){
@@ -236,6 +236,7 @@ export function createStructureApi(env,{pool,getActor}){
           if(!tenant.rowCount||tenant.rows[0].status!=='active')fail(403,'Kunde nicht freigeschaltet');
           const site=await c.query('SELECT id FROM cv_sites WHERE id=$1 AND tenant_id=$2',[siteId,tid]);
           if(!site.rowCount)fail(404,'Standort gehört nicht zum Kunden');
+          if(beforeTopologyChange)await beforeTopologyChange(c,{tenantId:tid,siteId});
           // Walectra alone provisions charge points. No separate licensed-points quota.
           await c.query(
             'INSERT INTO cv_stations(id,tenant_id,site_id,name,topology,serial,ocpp_identity,is_simulator) VALUES($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -276,6 +277,7 @@ export function createStructureApi(env,{pool,getActor}){
             "WHERE s.id=$1 AND t.id=$2 AND t.deleted_at IS NULL AND t.status='active' FOR UPDATE OF s,t",
             [stationId,tid]);
           if(!station||station.is_simulator)fail(404,'Aktive Ladestation nicht gefunden');
+          if(beforeTopologyChange)await beforeTopologyChange(c,{tenantId:tid,siteId:station.site_id,stationId});
           const {rows:[existing]}=await c.query(
             'SELECT count(*)::int AS count,COALESCE(max(connector_number),0) AS last FROM cv_chargepoints WHERE station_id=$1 AND tenant_id=$2',
             [stationId,tid]);

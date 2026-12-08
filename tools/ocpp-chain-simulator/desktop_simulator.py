@@ -41,6 +41,13 @@ class InteractiveMaster(ChainMaster):
         self.config = {"HeartbeatInterval": "30", "MeterValueSampleInterval": "5",
                        "EnelionFreeChargeEnabled": "false",
                        "EnelionFreeChargeOcppIdtag": "CV-FREECHARGE"}
+        self.readonly_config = {
+            "NumberOfConnectors": str(count),
+            "SupportedFeatureProfiles": "Core,SmartCharging",
+            "ChargingScheduleAllowedChargingRateUnit": "Current,Power",
+            "ChargeProfileMaxStackLevel": "10",
+            "ChargingScheduleMaxPeriods": "32",
+        }
         self.points = {i: {"tx": None, "meter": 1000 * i, "task": None, "busy": False,
                            "status": "Available", "forced_status": None,
                            "pending_disabled": False}
@@ -220,6 +227,13 @@ class InteractiveMaster(ChainMaster):
     @on(Action.get_composite_schedule)
     async def on_get_composite_schedule(self, connector_id, duration,
                                          charging_rate_unit=None, **kwargs):
+        if connector_id == 0 and duration > 0 and charging_rate_unit in (None, "A", "W"):
+            unit = charging_rate_unit or "W"
+            start, periods = self.limits.station_schedule(duration, unit)
+            return call_result.GetCompositeSchedule(
+                status="Accepted", connector_id=0, schedule_start=start,
+                charging_schedule={"duration": duration, "charging_rate_unit": unit,
+                                   "charging_schedule_period": periods})
         if connector_id not in self.points or duration < 1:
             return call_result.GetCompositeSchedule(status="Rejected")
         watts = self.limits.effective(connector_id, self.active_transactions())
@@ -260,10 +274,11 @@ class InteractiveMaster(ChainMaster):
 
     @on(Action.get_configuration)
     async def on_get_configuration(self, key=None, **kwargs):
-        requested = list(self.config) if key is None else key
-        known = [{"key": k, "readonly": False, "value": self.config[k]}
-                 for k in requested if k in self.config]
-        unknown = [k for k in requested if k not in self.config]
+        config = self.config | self.readonly_config
+        requested = list(config) if key is None else key
+        known = [{"key": k, "readonly": k in self.readonly_config, "value": config[k]}
+                 for k in requested if k in config]
+        unknown = [k for k in requested if k not in config]
         self.event("audit", "CSMS.GetConfiguration",
                    f"GetConfiguration: {len(known)} Werte, {len(unknown)} unbekannte Schlüssel", None)
         return call_result.GetConfiguration(configuration_key=known,

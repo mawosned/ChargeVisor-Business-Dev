@@ -6,7 +6,7 @@ and TxProfile. Recurring profiles are rejected, not silently ignored. Local
 site limits model a charger-controlled power budget, NOT the real CAN bus.
 """
 from datetime import datetime, timezone
-from math import isfinite
+from math import ceil, isfinite
 from time import monotonic
 
 
@@ -109,24 +109,24 @@ class ChargingProfileModel:
             del self.profiles[key]
         return "Accepted" if removed else "Unknown"
 
-    def _value_w(self, record, elapsed_s, connector):
+    def _value_w(self, record, elapsed_s, connector, ahead=0):
         p = record["profile"]
         schedule = p["charging_schedule"]
-        now_epoch = datetime.now(timezone.utc).timestamp()
+        now_epoch = datetime.now(timezone.utc).timestamp() + ahead
         valid_from, valid_to = _date(p.get("valid_from")), _date(p.get("valid_to"))
         if (valid_from is not None and now_epoch < valid_from) or (
             valid_to is not None and now_epoch > valid_to):
             return None
         if p["charging_profile_kind"] == "Absolute":
             start = _date(schedule.get("start_schedule"))
-            offset = datetime.now(timezone.utc).timestamp() - start
+            offset = now_epoch - start
         else:
             purpose = p.get("charging_profile_purpose")
             if purpose in ("TxDefaultProfile", "TxProfile"):
                 anchor = self.transaction_starts.get(connector, record["received"])
             else:
                 anchor = record["received"]
-            offset = monotonic() - anchor if elapsed_s is None else elapsed_s
+            offset = monotonic() + ahead - anchor if elapsed_s is None else elapsed_s
         if offset < 0:
             return None
         duration = schedule.get("duration")
@@ -145,6 +145,40 @@ class ChargingProfileModel:
         if schedule["charging_rate_unit"] == "A":
             limit *= self.voltage * current.get("number_phases", self.phases)
         return limit
+
+    def station_schedule(self, duration, unit):
+        """Connector 0 represents the aggregate cap, including future fallback periods."""
+        start = datetime.now(timezone.utc)
+        epoch = start.timestamp()
+        tick = monotonic()
+        records = [record for record in self.profiles.values()
+                   if record["profile"]["charging_profile_purpose"] == "ChargePointMaxProfile"]
+        offsets = {0}
+        for record in records:
+            p = record["profile"]
+            schedule = p["charging_schedule"]
+            anchor = (_date(schedule["start_schedule"]) if p["charging_profile_kind"] == "Absolute"
+                      else epoch + record["received"] - tick)
+            bounds = [anchor + period["start_period"] for period in schedule["charging_schedule_period"]]
+            bounds.extend(_date(p.get(key)) for key in ("valid_from", "valid_to"))
+            if schedule.get("duration"):
+                bounds.append(anchor + schedule["duration"])
+            offsets.update(ceil(bound - epoch) for bound in bounds if bound is not None
+                           and 0 < ceil(bound - epoch) < duration)
+        periods = []
+        for offset in sorted(offsets):
+            limits = [self.nominal_w * self.count]
+            if self.site_limit_kw is not None:
+                limits.append(self.site_limit_kw * 1000)
+            for record in records:
+                value = self._value_w(record, None, 0, ahead=offset)
+                if value is not None:
+                    limits.append(value)
+            watts = min(limits)
+            limit = round(watts / (self.voltage * self.phases) if unit == "A" else watts, 2)
+            if not periods or periods[-1]["limit"] != limit:
+                periods.append({"start_period": offset, "limit": limit, "number_phases": self.phases})
+        return start.isoformat(), periods
 
     def effective(self, connector, active_transactions, elapsed=None):
         """Watts for an active connector; ChargePointMax is shared, not per-point."""

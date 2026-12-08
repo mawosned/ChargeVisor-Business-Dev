@@ -166,6 +166,7 @@ export function createOcppBridge(pool,env=process.env){
       case 'BootNotification': {
         if(!p.chargePointVendor||!p.chargePointModel){fail('FormationViolation','Hersteller oder Modell fehlen');return;}
         const vendor=String(p.chargePointVendor).slice(0,120),model=String(p.chargePointModel).slice(0,120),firmware=String(p.firmwareVersion||'').slice(0,120);
+        Object.assign(ctx,{vendor,model,firmware,loadKey:randomUUID()});
         await state(ctx,{action:c.action,vendor,model,firmware});await event(ctx,c.action,{vendor,model,firmware});
         await firmwareManager.observeBoot(ctx,firmware);
         reply({status:'Accepted',currentTime:now(),interval:60});return;
@@ -390,6 +391,21 @@ export function createOcppBridge(pool,env=process.env){
       return {code:200,action,response:outcome.response};
     }finally{ctx.advancedInProgress=false;}
   }
+  async function loadManagementCommand(unit,key,action,payload){
+    const ctx=active.get(unit.identity);
+    if(!ctx||ctx.loadKey!==key||ctx.tenantId!==unit.tenant_id||ctx.stationId!==unit.station_id||
+       ctx.ws.readyState!==WebSocket.OPEN)return {ok:false,error:'Disconnected'};
+    if(ctx.pendingCommand||ctx.controlling||ctx.configuringFreecharge||ctx.advancedInProgress||ctx.firmwareInProgress)
+      return {ok:false,error:'Busy'};
+    if(!validateOcppCsmsCommand(action,payload).ok)return {ok:false,error:'InvalidCommand'};
+    ctx.advancedInProgress=true;
+    try{
+      const result=await sendCommand(ctx,action,payload,{raw:true});
+      if(result.ok&&!validateOcppCsmsResponse(action,result.response).ok)
+        return {ok:false,error:'InvalidResponse'};
+      return result;
+    }finally{ctx.advancedInProgress=false;}
+  }
   async function requestDiagnostics(station,location){
     const ctx=active.get(station.identity);
     if(!ctx||ctx.simulated||ctx.tenantId!==station.tenant_id||
@@ -551,7 +567,7 @@ export function createOcppBridge(pool,env=process.env){
     if(!validId(identity)||!String(req.headers['sec-websocket-protocol']||'').split(',').map(x=>x.trim()).includes('ocpp1.6'))return reject(socket,400);
     const a=parseBasic(req.headers.authorization);if(!a||a.id!==identity||!a.password)return reject(socket);
     try{
-      const r=await pool.query('SELECT c.tenant_id,c.station_id,c.password_hash,t.status,s.is_simulator FROM cv_ocpp_credentials c JOIN cv_stations s ON s.id=c.station_id AND s.tenant_id=c.tenant_id JOIN cv_tenants t ON t.id=c.tenant_id WHERE c.identity=$1 AND t.deleted_at IS NULL',[identity]);
+      const r=await pool.query('SELECT c.tenant_id,c.station_id,c.password_hash,t.status,s.is_simulator,l.vendor,l.model,l.firmware FROM cv_ocpp_credentials c JOIN cv_stations s ON s.id=c.station_id AND s.tenant_id=c.tenant_id JOIN cv_tenants t ON t.id=c.tenant_id LEFT JOIN cv_ocpp_live l ON l.identity=c.identity AND l.tenant_id=c.tenant_id WHERE c.identity=$1 AND t.deleted_at IS NULL',[identity]);
       if(!r.rowCount||r.rows[0].status!=='active')return reject(socket);
       const row=r.rows[0],remote=String(req.socket.remoteAddress||''),loopback=['127.0.0.1','::1','::ffff:127.0.0.1'].includes(remote);
       const token=virtualTokens.get(identity);
@@ -565,7 +581,8 @@ export function createOcppBridge(pool,env=process.env){
       if(localVirtual)virtualTokens.delete(identity);
       if(active.has(identity))return reject(socket,409);
       wss.handleUpgrade(req,socket,head,ws=>{
-        const ctx={ws,identity,tenantId:row.tenant_id,stationId:row.station_id,simulated};
+        const ctx={ws,identity,tenantId:row.tenant_id,stationId:row.station_id,simulated,
+          loadKey:randomUUID(),vendor:row.vendor,model:row.model,firmware:row.firmware};
         active.set(identity,ctx);
         let queue=pool.query('UPDATE cv_ocpp_credentials SET last_connected_at=now() WHERE identity=$1 AND tenant_id=$2',
           [identity,ctx.tenantId]).then(()=>state(ctx,{action:'Connected'}))
@@ -641,9 +658,9 @@ export function createOcppBridge(pool,env=process.env){
     virtualTokens.set(identity,{secret,until:Date.now()+120000});
     return secret;
   }
-  return {upgrade,simulate,active,issueVirtualToken,physical,configureFreecharge,control,readCompositeSchedule,advancedCommand,requestDiagnostics,firmware:firmwareManager};
+  return {upgrade,simulate,active,issueVirtualToken,physical,configureFreecharge,control,readCompositeSchedule,advancedCommand,loadManagementCommand,requestDiagnostics,firmware:firmwareManager};
 }
-export function createOcppApi({pool,getActor,bridge,port,env}){
+export function createOcppApi({pool,getActor,bridge,port,env,listLoadManagement}){
   const origin=String(env.CV_PUBLIC_URL||'').replace(/\/$/,'');
   const testVerifier=createOcppTestVerifier({pool,env});
   const diagnostics=createDiagnosticInbox({pool,bridge,origin});
@@ -892,7 +909,12 @@ export function createOcppApi({pool,getActor,bridge,port,env}){
             ' JOIN cv_point_access a ON a.chargepoint_id=p.id AND a.tenant_id=p.tenant_id'+
             ' WHERE x.tenant_id=$1 AND a.user_id=$2',[tenantId,actor.id]):
           await pool.query('SELECT x.identity,'+connectorFields+' FROM cv_ocpp_connector_live x WHERE x.tenant_id=$1',[tenantId]);
+        const loadManagement=listLoadManagement&&actor.role!=='user'
+          ?await listLoadManagement(tenantId,actor.role==='superadmin',env.CV_SHOW_TEST_TOOLS==='1')
+            .catch(error=>{console.error('ChargeVisor load management status:',error.code||error.message);return null;})
+          :undefined;
         return sendJSON(res,200,{
+          loadManagement,
           live:actor.role==='user'?r.rows.map(({identity,status,action,energy_wh,power_w,...x})=>x):r.rows,
           connectors:actor.role==='user'?cs.rows.map(({identity,...x})=>x):cs.rows,
           transactions:transactionState.rows
