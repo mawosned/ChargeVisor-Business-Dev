@@ -855,17 +855,18 @@
         '<p class="inline-help" aria-live="polite" data-load-power'+(power?'':' hidden')+'>'+esc(power)+'</p></div>';
     };
     const report=checks??plan?.checks??[];
-    const checkReport=report.length?'<ul>'+report.map(unit=>'<li>'+esc(unit.identity||'Ladestation')+' · '+
-      esc(unit.error||'OCPP-Prüfung bestanden')+
-      (unit.warnings?.length?'<ul>'+unit.warnings.map(warning=>'<li>'+esc(warning)+'</li>').join('')+'</ul>':'')+
-      '</li>').join('')+'</ul>':'';
+    const checkReport=report.length?'<ul>'+report.map(unit=>{
+      const details=[...(unit.warnings||[]),...(unit.details||[])];
+      return '<li>'+esc(unit.identity||'Ladestation')+' · '+esc(unit.error||'OCPP-Prüfung bestanden')+
+        (details.length?'<ul>'+details.map(detail=>'<li>'+esc(detail)+'</li>').join('')+'</ul>':'')+'</li>';
+    }).join('')+'</ul>':'';
     const freshCheck=plan?.checkedAt && Date.now()-new Date(plan.checkedAt)<900000;
     const activeConnections=(plan?.connections||[]).map(unit=>'<li>'+esc(unit.identity)+' · '+
       (unit.confirmedA===null?'Profil unbestätigt':esc(unit.confirmedA)+' A bestätigt')+
       (unit.error?' · '+esc(unit.error):'')+'</li>').join('');
     const complete=plan?.state==='releasing';
     const confirmation='<label class="cv-load-checkbox"><input type="checkbox" name="confirm" required>'+
-      (draft?'Die Anschlussgrenzen, die Verteilung am Master und 0 A bei Verbindungsverlust oder Neustart sind vor Ort geprüft. Der Profilplatz für ChargeVisor ist frei.':
+      (draft?'Die Anschlussgrenzen, die Verteilung am Master und 0 A bei Verbindungsverlust oder Neustart sind vor Ort geprüft. Die angezeigte Stufe für das gemeinsame Ladeprofil ist für ChargeVisor frei.':
         'Die lokal eingerichteten Stromgrenzen gelten auch ohne ChargeVisor. Das von ChargeVisor gesetzte Profil darf entfernt werden.')+
       '</label>';
     const actions=(label,action,disabled=false)=>'<button type="button" class="btn small" data-load-action="'+action+'"'+

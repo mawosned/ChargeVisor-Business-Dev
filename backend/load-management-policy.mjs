@@ -97,7 +97,7 @@ export function allocateCurrent(plan, units, instant = Date.now()) {
   return result;
 }
 
-export function stationProfile(amps, now = Date.now()) {
+export function stationProfile(amps, now = Date.now(), stackLevel = profileStack) {
   const startSchedule = new Date(now - 5000).toISOString();
   const chargingSchedulePeriod = [{startPeriod: 0, limit: amps}];
   if (amps > 0) chargingSchedulePeriod.push({startPeriod: leaseSeconds + 5, limit: 0});
@@ -105,7 +105,7 @@ export function stationProfile(amps, now = Date.now()) {
     connectorId: 0,
     csChargingProfiles: {
       chargingProfileId: profileId,
-      stackLevel: profileStack,
+      stackLevel,
       chargingProfilePurpose: 'ChargePointMaxProfile',
       chargingProfileKind: 'Absolute',
       chargingSchedule: {chargingRateUnit: 'A', startSchedule, chargingSchedulePeriod}

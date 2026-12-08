@@ -126,19 +126,50 @@ async function inventory(db, tenantId, siteId, plan) {
   return assigned.map(row => ({...row, group_index: groups.get(row.station_id)}));
 }
 
+function configurationList(value) {
+  const text = String(value ?? '').trim();
+  if (!text.startsWith('[')) return text.split(',').map(token => token.trim().toLowerCase());
+  try {
+    const list = JSON.parse(text);
+    return Array.isArray(list) ? list.filter(token => typeof token === 'string')
+      .map(token => token.trim().toLowerCase()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function compositeUnit(result) {
+  const response = result.response;
+  const schedule = response?.chargingSchedule;
+  if (response?.status !== 'Accepted' || response.connectorId !== 0 ||
+      !Array.isArray(schedule?.chargingSchedulePeriod) || !schedule.chargingSchedulePeriod.length)
+    return null;
+  return schedule.chargingRateUnit;
+}
+
 function checkConfiguration(result, unit) {
-  const problems = [], warnings = [];
+  const problems = [], warnings = [], details = [];
   const config = result.response?.configurationKey;
   if (!Array.isArray(config))
-    return {problems:['OCPP-Konfiguration nicht lesbar' + (result.error ? ' (' + result.error + ').' : '.')],warnings};
+    return {problems:['OCPP-Konfiguration nicht lesbar' + (result.error ? ' (' + result.error + ').' : '.')],
+      warnings, details, supportsWatts:false};
   const fields = new Map(config.map(item => [item?.key, item?.value]));
-  const has = (key, expected) => String(fields.get(key) ?? '').split(',').map(x => x.trim()).includes(expected);
-  if (!has('SupportedFeatureProfiles', 'SmartCharging'))
+  if (!configurationList(fields.get('SupportedFeatureProfiles')).includes('smartcharging'))
     problems.push('Die Wallbox meldet keine Smart-Charging-Unterstützung.');
-  if (!has('ChargingScheduleAllowedChargingRateUnit', 'Current'))
-    problems.push('Ladeprofile in Ampere werden nicht bestätigt.');
-  if (!(Number(fields.get('ChargeProfileMaxStackLevel')) >= profileStack))
-    problems.push('Profilstufe ' + profileStack + ' wird nicht bestätigt.');
+
+  const units = fields.get('ChargingScheduleAllowedChargingRateUnit')?.trim();
+  const rates = configurationList(units);
+  details.push('Gemeldete Ladeeinheiten ' + (units ? '„' + units.slice(0,100) + '“' : 'fehlen') + '.');
+  if (!rates.includes('current') && !rates.includes('a'))
+    problems.push('Der Master meldet keine Unterstützung für Ladeprofile in Ampere.');
+
+  const maxStack = fields.get('ChargeProfileMaxStackLevel')?.trim();
+  const level = Number(maxStack);
+  const stackLevel = /^\d+$/.test(maxStack || '') && Number.isSafeInteger(level) ? Math.min(profileStack, level) : null;
+  details.push('Gemeldete maximale Profilstufe ' + (maxStack ? '„' + maxStack.slice(0,32) + '“' : 'fehlt') + '.');
+  if (stackLevel === null) problems.push('Die maximale Profilstufe fehlt oder ist ungültig.');
+  else details.push('ChargeVisor verwendet für das gemeinsame Ladeprofil Stufe ' + stackLevel + '.');
+
   if (!(Number(fields.get('ChargingScheduleMaxPeriods')) >= 2))
     problems.push('Mindestens zwei Profilperioden werden nicht bestätigt.');
 
@@ -155,11 +186,11 @@ function checkConfiguration(result, unit) {
     if (shared && count < unit.point_count) warnings.push(message);
     else problems.push(message);
   }
-  return {problems, warnings};
+  return {problems, warnings, details, stackLevel, supportsWatts: rates.includes('power') || rates.includes('w')};
 }
 
 function checkResults(proof) {
-  return (proof || []).map(({identity,error,warnings}) => ({identity,error,warnings}));
+  return (proof || []).map(({identity,error,warnings,details}) => ({identity,error,warnings,details}));
 }
 
 function send(res, status, data) {
@@ -231,15 +262,29 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
         return {identity: unit.identity, error: 'OCPP-Bootdaten oder vollständige Connector-Zuordnung fehlen.'};
       const key = ctx.loadKey;
       const result = await bridge.loadManagementCommand(unit, key, 'GetConfiguration', {key: configKeys});
-      const {problems, warnings} = checkConfiguration(result, unit);
-      if (problems.length) return {identity: unit.identity, error: problems.join(' '), warnings};
-      const schedule = await bridge.loadManagementCommand(unit, key, 'GetCompositeSchedule', compositeRequest);
-      if (schedule.response?.status !== 'Accepted' || schedule.response.connectorId !== 0 ||
-          schedule.response.chargingSchedule?.chargingRateUnit !== 'A' ||
-          !schedule.response.chargingSchedule.chargingSchedulePeriod?.length || online(unit)?.loadKey !== key)
-        return {identity: unit.identity, error: 'OCPP-Gesamtprofil für Connector 0 in A nicht lesbar.', warnings};
+      const {problems, warnings, details, stackLevel, supportsWatts} = checkConfiguration(result, unit);
+      if (Array.isArray(result.response?.configurationKey)) {
+        const schedule = await bridge.loadManagementCommand(unit, key, 'GetCompositeSchedule', compositeRequest);
+        const rate = compositeUnit(schedule);
+        if (rate === 'A') details.push('Gesamtprofil auf Connector 0 in Ampere lesbar.');
+        else {
+          const reportedStatus = schedule.response?.status;
+          const reason = schedule.error || (reportedStatus === 'Accepted'
+            ? 'Antwort ohne auswertbaren Ampere-Ladeplan' : reportedStatus || 'keine Antwort');
+          problems.push('OCPP-Gesamtprofil für Connector 0 in A nicht lesbar (' + reason + ').');
+          if (rate === 'W') details.push('Der Master hat in Watt geantwortet.');
+          else if (supportsWatts && online(unit)?.loadKey === key &&
+              (schedule.response || schedule.error === 'NotSupported')) {
+            const watts = await bridge.loadManagementCommand(unit, key, 'GetCompositeSchedule',
+              {...compositeRequest, chargingRateUnit:'W'});
+            if (compositeUnit(watts) === 'W') details.push('Gesamtprofil auf Connector 0 in Watt lesbar.');
+          }
+        }
+        if (online(unit)?.loadKey !== key) problems.push('OCPP-Verbindung hat sich während der Prüfung geändert.');
+      }
+      if (problems.length) return {identity: unit.identity, error: problems.join(' '), warnings, details};
       return {identity: unit.identity, stationId: unit.station_id, pointCount: unit.point_count,
-        key, fingerprint: fingerprint(ctx), warnings};
+        key, fingerprint: fingerprint(ctx), stackLevel, warnings, details};
     }));
   }
 
@@ -381,9 +426,10 @@ export function createLoadManagement({pool, getActor, bridge, env = process.env}
         AND p.worker_token=$3 AND p.worker_until>now() AND p.state=$5`, [...args, target ?? 0, row.state]);
     if (!write.rowCount || online(unit)?.loadKey !== key) return;
     const since = Date.now();
+    const stackLevel = row.proof?.find(check => check.identity === unit.identity)?.stackLevel === 0 ? 0 : profileStack;
     const result = target === null
       ? await bridge.loadManagementCommand(unit, key, 'ClearChargingProfile', {id: profileId})
-      : await bridge.loadManagementCommand(unit, key, 'SetChargingProfile', stationProfile(target, since));
+      : await bridge.loadManagementCommand(unit, key, 'SetChargingProfile', stationProfile(target, since, stackLevel));
     let error = result.response?.status || result.error || 'InvalidResponse';
     if (target === null && ['Accepted', 'Unknown'].includes(error) && online(unit)?.loadKey === key) {
       await pool.query(`UPDATE cv_load_units u SET touched=false,error=NULL
