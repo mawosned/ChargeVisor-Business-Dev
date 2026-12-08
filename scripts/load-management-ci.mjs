@@ -34,7 +34,8 @@ async function connect(credentials, count) {
   url.protocol = 'ws:';
   const socket = new WebSocket(url, 'ocpp1.6', {auth: credentials.identity + ':' + credentials.password});
   sockets.push(socket);
-  const station = {socket, identity:credentials.identity, commands:[], cap:null, rejectZero:false, rejectComposite:false, number:count};
+  const station = {socket, identity:credentials.identity, commands:[], cap:null, rejectZero:false, rejectComposite:false,
+    number:count, rateUnits:'Current', maxStack:'2', compositeRate:'A'};
   const pending = new Map();
   socket.on('message', buffer => {
     const [type, id, action, payload] = JSON.parse(buffer);
@@ -47,19 +48,20 @@ async function connect(credentials, count) {
     if (action === 'GetConfiguration') {
       const values = {
         SupportedFeatureProfiles:'Core,SmartCharging',
-        ChargingScheduleAllowedChargingRateUnit:'Current',
-        ChargeProfileMaxStackLevel:'2',
+        ChargingScheduleAllowedChargingRateUnit:station.rateUnits,
+        ChargeProfileMaxStackLevel:station.maxStack,
         ChargingScheduleMaxPeriods:'8',
         NumberOfConnectors:String(station.number)
       };
       response = {configurationKey:payload.key
-        .filter(key => key!=='NumberOfConnectors'||station.number!==null)
+        .filter(key => (key!=='NumberOfConnectors'||station.number!==null) && values[key]!==null)
         .map(key => ({key,readonly:true,value:values[key]}))};
     }
     if (action === 'SetChargingProfile' && payload.connectorId === 0) {
       const profile = payload.csChargingProfiles;
       assert.equal(profile.chargingProfilePurpose, 'ChargePointMaxProfile');
       assert.equal(profile.chargingProfileId, profileId);
+      assert(profile.stackLevel <= Number(station.maxStack));
       const first = profile.chargingSchedule.chargingSchedulePeriod[0];
       if (station.rejectZero && first.limit === 0) response = {status:'Rejected'};
       else station.cap = profile.chargingSchedule;
@@ -70,8 +72,9 @@ async function connect(credentials, count) {
       const timeLeft = fallback ? Math.max(0, Math.ceil((actualStart + fallback.startPeriod*1000-Date.now())/1000)) : null;
       const periods = [{startPeriod:0,limit:timeLeft===0 ? 0 : first.limit}];
       if (timeLeft > 0) periods.push({startPeriod:timeLeft,limit:0});
-      response = station.rejectComposite ? {status:'Rejected'} : {status:'Accepted',connectorId:0,scheduleStart:timestamp(),
-        chargingSchedule:{chargingRateUnit:'A',duration:payload.duration,chargingSchedulePeriod:periods}};
+      response = station.rejectComposite || payload.chargingRateUnit!==station.compositeRate
+        ? {status:'Rejected'} : {status:'Accepted',connectorId:0,scheduleStart:timestamp(),
+          chargingSchedule:{chargingRateUnit:station.compositeRate,duration:payload.duration,chargingSchedulePeriod:periods}};
     }
     if (action === 'ClearChargingProfile' && payload.id === profileId) station.cap = null;
     socket.send(JSON.stringify([3,id,response]));
@@ -167,10 +170,25 @@ try {
   assert.equal(rejected.plans[0].checkedAt,null);
   a.rejectComposite = false;
   a.number = 2;
+  a.rateUnits = 'Power';
+  a.maxStack = null;
+  a.compositeRate = 'W';
+  const wattOnly = await change({action:'check'});
+  const wattCheck = wattOnly.checks.find(check=>check.identity===a.identity);
+  assert.match(wattCheck.error,/keine Unterstützung für Ladeprofile in Ampere/);
+  assert.match(wattCheck.error,/maximale Profilstufe fehlt/);
+  assert(wattCheck.details.some(item=>item.includes('in Watt lesbar')));
+  assert.equal(wattOnly.plans[0].checkedAt,null);
+  await change({action:'enable',confirmed:true},409);
+  a.rateUnits = '["A","W"]';
+  a.maxStack = '0';
+  a.compositeRate = 'A';
   const checked = await change({action:'check'});
   assert(checked.checks.every(check => !check.error));
   const aCheck = checked.checks.find(check=>check.identity===a.identity);
   assert.match(aCheck.warnings[0],/2 Connectoren.*4/);
+  assert(aCheck.details.some(item=>item.includes('„["A","W"]“')));
+  assert(aCheck.details.some(item=>item.includes('Ladeprofil Stufe 0')));
   assert.equal(a.commands.some(command=>command.action==='SetChargingProfile'),false);
   const unchanged = await change(save);
   assert.equal(unchanged.plans[0].revision,checked.plans[0].revision);
@@ -193,6 +211,8 @@ try {
   await waitFor(async () => (await current()).status==='active','zero amp baselines were not verified');
   assert.equal(offered(a),0);
   assert.equal(offered(b),0);
+  assert.equal(a.commands.find(command=>command.action==='SetChargingProfile').payload.csChargingProfiles.stackLevel,0);
+  assert.equal(b.commands.find(command=>command.action==='SetChargingProfile').payload.csChargingProfiles.stackLevel,1);
   assert.equal(outside.commands.length,0);
   await post('/api/structure/stations',{tenantId,siteId:site.id,name:'Unverified expansion',
     topology:'shared',pointSpecs:[{name:'New bay'}]},409);
@@ -280,7 +300,7 @@ try {
   }
   assert.equal(outside.commands.length,0);
   const audit = await pool.query('SELECT action FROM cv_load_plan_changes WHERE site_id=$1 ORDER BY id',[site.id]);
-  assert.deepEqual(audit.rows.map(row=>row.action),['save','check','check','check','enable','disable']);
+  assert.deepEqual(audit.rows.map(row=>row.action),['save','check','check','check','check','enable','disable']);
   console.log('PASS site budgets, chain caps, role isolation, rejected/offline reductions, recovery, and manual OCPP controls');
 } finally {
   for (const socket of sockets) socket.terminate();

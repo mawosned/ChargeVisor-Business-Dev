@@ -28,7 +28,7 @@
     'Mindeststrom je Ladepunkt (A)':'Minimum current per charge point (A)',
     'Maximalstrom je Ladepunkt für die Verteilung (A)':'Allocation ceiling per charge point (A)',
     'Das Gruppenlimit gilt am gemeinsamen Abgang. Ein Standortlimit begrenzt alle Gruppen zusammen. Die einzelnen Wallboxgrenzen bleiben am Gerät eingestellt.':'The group limit applies to the shared circuit. A site limit covers all groups combined. Charger-specific limits are configured on the devices.',
-    'Die Anschlussgrenzen, die Verteilung am Master und 0 A bei Verbindungsverlust oder Neustart sind vor Ort geprüft. Der Profilplatz für ChargeVisor ist frei.':'Supply limits, balancing on each master, and 0 A on disconnect or reboot have been verified on site. The ChargeVisor profile slot is free.',
+    'Die Anschlussgrenzen, die Verteilung am Master und 0 A bei Verbindungsverlust oder Neustart sind vor Ort geprüft. Die angezeigte Stufe für das gemeinsame Ladeprofil ist für ChargeVisor frei.':'Supply limits, balancing on each master, and 0 A on disconnect or reboot have been verified on site. The displayed station profile level is available to ChargeVisor.',
     'Die lokal eingerichteten Stromgrenzen gelten auch ohne ChargeVisor. Das von ChargeVisor gesetzte Profil darf entfernt werden.':'Local current limits apply without ChargeVisor. The ChargeVisor profile can be removed.',
     'Speichere die Einstellungen vor der OCPP-Prüfung.':'Save the settings before running the OCPP check.',
     'Ungespeicherte Änderungen':'Unsaved changes',
