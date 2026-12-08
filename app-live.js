@@ -865,6 +865,7 @@
       (unit.confirmedA===null?'Profil unbestätigt':esc(unit.confirmedA)+' A bestätigt')+
       (unit.error?' · '+esc(unit.error):'')+'</li>').join('');
     const complete=plan?.state==='releasing';
+    const fieldTest=draft&&plan?.groups.length===1&&plan.groups[0].stationIds.length===1;
     const confirmation='<label class="cv-load-checkbox"><input type="checkbox" name="confirm" required>'+
       (draft?'Die Anschlussgrenzen, die Verteilung am Master und 0 A bei Verbindungsverlust oder Neustart sind vor Ort geprüft. Die angezeigte Stufe für das gemeinsame Ladeprofil ist für ChargeVisor frei.':
         'Die lokal eingerichteten Stromgrenzen gelten auch ohne ChargeVisor. Das von ChargeVisor gesetzte Profil darf entfernt werden.')+
@@ -877,12 +878,16 @@
       (draft?(plan?'<p id="loadManagementSaved"><strong>'+esc(loadStatus.draft)+'</strong></p>':'')+
         '<div id="loadManagementFields"></div>'+
         '<p class="inline-help">Das Gruppenlimit gilt am gemeinsamen Abgang. Ein Standortlimit begrenzt alle Gruppen zusammen. Die einzelnen Wallboxgrenzen bleiben am Gerät eingestellt.</p>'+
-        (freshCheck?confirmation:'')+checkReport:
+        (freshCheck?confirmation:'')+checkReport+
+        (fieldTest?'<label>Testlimit je Phase (A)<input name="testAmps" type="number" min="6" step="1" required></label>'+
+          '<label class="cv-load-checkbox"><input type="checkbox" name="testConfirm" required>'+
+          'Profilstufe 0 ist frei und die lokalen Stromgrenzen gelten auch nach Ablauf des zweiminütigen Tests.</label>':''):
         loadManagementSummary(plan)+(activeConnections?'<ul>'+activeConnections+'</ul>':'')+(complete?'':confirmation))+
       '<p id="loadManagementMessage" class="inline-help" role="status"></p>'+
       '<div class="modal-actions"><button type="button" class="btn ghost" data-close-modal>Schließen</button>'+
       (draft?actions('Einstellungen speichern','save')+(plan?actions('OCPP prüfen','check'):'')+
-        (freshCheck?actions('Lastmanagement aktivieren','enable'):''):
+        (freshCheck?actions('Lastmanagement aktivieren','enable'):'')+
+        (fieldTest?actions('Profiltest starten','field-test'):''):
         complete?actions('Status aktualisieren','reload'):actions('Lastmanagement deaktivieren','disable'))+
       '</div></form>');
     const form=$('loadManagementForm'),fields=$('loadManagementFields'),message=$('loadManagementMessage');
@@ -914,7 +919,7 @@
           '</fieldset>').join('')+(groups.length<16?'<button type="button" class="btn ghost small" data-add-load-group>+ Ladegruppe</button>':'');
     }
     function markDirty(){
-      for(const button of form.querySelectorAll('[data-load-action="check"],[data-load-action="enable"]'))button.disabled=true;
+      for(const button of form.querySelectorAll('[data-load-action="check"],[data-load-action="enable"],[data-load-action="field-test"]'))button.disabled=true;
       const saved=$('loadManagementSaved');
       if(saved)saved.textContent='Ungespeicherte Änderungen';
       message.textContent='Speichere die Einstellungen vor der OCPP-Prüfung.';
@@ -954,6 +959,11 @@
       if(action==='save'&&![...fields.querySelectorAll('input')].every(input=>input.reportValidity()))return;
       if(['enable','disable'].includes(action)&&!confirm?.reportValidity())return;
       const input={tenantId:site.tenant,revision:plan?.revision||0,action,confirmed:confirm?.checked===true};
+      if(action==='field-test'){
+        if(!form.elements.testAmps.reportValidity()||!form.elements.testConfirm.reportValidity())return;
+        input.confirmed=form.elements.testConfirm.checked;
+        input.testAmps=form.elements.testAmps.valueAsNumber;
+      }
       if(action==='save'){
         readForm();
         if(groups.some(group=>!group.stationIds.length)){message.textContent='Jeder Ladegruppe mindestens eine Ladestation zuordnen.';return;}
@@ -968,6 +978,13 @@
         const result=await api('/api/load-management/'+encodeURIComponent(site.id),'POST',input);
         if(!form.isConnected||state.tenant!==site.tenant)return;
         db.loadManagement=result.plans;
+        if(action==='field-test'){
+          const {status,until}=result.testResult;
+          message.textContent=status==='Accepted'
+            ? 'Profil angenommen. Jetzt den Summenstrom je Phase prüfen. Test endet um '+new Date(until).toLocaleTimeString()+'.'
+            : 'Antwort des Masters: '+status+'. Die Wirkung des Profils ist unbestätigt.';
+          return;
+        }
         close();renderLiveOnly();
         if(action==='save'||action==='check')showLoadManagement(site,result.plans.find(item=>item.siteId===site.id),result.checks);
       }catch(err){if(form.isConnected)message.textContent=err.message;}
