@@ -105,3 +105,20 @@ The phased rollout requires an isolated TLS deployment, Flutter integration, phy
 High-frequency consumer events are pruned in hourly batches after 90 days. The consumer audit log uses a 365-day window. These are engineering defaults for review. Owners can permanently erase completed sessions and their personal reporting snapshots for their own ownership period using the history endpoint. This requires the recovery code and explicit confirmation, and is blocked during charging or pending profile cleanup. Device telemetry, audit, access and cards have separate lifecycles. Organization-wide retention and erasure policy, field evidence for installer actions and fleet-scale qualification remain release items. Admin retirement blocks access and credentials while retaining historical records. The existing standalone BLiTZ service and data migration require a separate cutover decision and rollback plan.
 
 Scheduled sessions retain their programmed end. A manual current-limit change during such a session is rejected. Before enabling pause/resume, verify that the firmware supports a higher-priority pause profile and restores the underlying limit on resume.
+
+## Account-free BLE commissioning
+
+The app can use POST `provisioning/start` with `serialNumber`, `provisioningSecret` and `deviceProof`. The legacy activation and signed enrollment paths stay available. No portal session is involved. ChargeVisor looks up an exact serial in the protected, server-only `CV_BLITZ_BLE_INVENTORY` JSON object and creates a station only after validating the proof. A serial on its own grants no rights. The model and electrical limits always come from approved inventory. A valid proof shows knowledge of a key. It cannot attest to genuine hardware.
+
+For each sample, prepare a private JSON array outside the working tree. Each record contains the exact serialNumber without the BLE prefix, model, maxCurrentA (16 or 32), the installationLimitA approved for the site, deviceKey and phoneHash. The latter is the lowercase SHA-256 hex digest of the UTF-8 phone provisioning secret shown in the pilot diagnostics as Einrichtungskennung. Approve the fingerprint directly with the authorized tester. Never request the phone secret. If a key has been shared, is weak or has appeared in logs, require the phone binding. Only for a confirmed unique high-entropy factory key (at least 128 random bits) may the issuer omit phoneHash and set uniqueDeviceKey to true.
+
+Run the following on a trusted issuance machine using private files and a new output path. Never log the input, output or API payloads.
+
+```sh
+umask 077
+node scripts/blitz-inventory.mjs < "$PRIVATE_INPUT" > "$NEW_PRIVATE_OUTPUT"
+```
+
+The output contains the complete inventory to store as a backend secret. Preserve existing entries during updates. Keep the RFID, WSS and BLiTZ settings described above. Apply changes during an approved maintenance window because restarting the OCPP server interrupts sockets. Validate on a dedicated test device before rollout. The feature fails closed if no record matches. Do not remove the record during pending commissioning.
+
+The verifier is HMAC-SHA256 with the UTF-8 device key over `blitz-device-v1/{serial}`. Keep this verifier as a secret. The phone signs `blitz-start-v1/{serial}/{provisioningSecret}` using the raw verifier bytes. Both outputs use unpadded base64url. Preserve exact case and send neither the original key nor the verifier. On first enrollment, persist the installation tokens from completion. Ownership requires an accepted boot on the live authenticated connection. The existing per-firmware capability checks still apply to remote commands.

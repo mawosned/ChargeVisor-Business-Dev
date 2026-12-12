@@ -1,6 +1,6 @@
 // Run with the loopback-only disposable Postgres service from blitz-consumer.yml.
 import assert from "node:assert/strict";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { spawn, execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +17,10 @@ assert(
 const pool = new Pool({ connectionString: dburl.href });
 const origin = "http://127.0.0.1:10000",
   base = origin + "/api/blitz/v1/";
+const bleSerial = "yt0000000000001";
+const phone = randomBytes(32).toString("base64url");
+const bleVerifier = createHmac("sha256", "synthetic-device-secret")
+  .update("blitz-device-v1/" + bleSerial).digest();
 const password = randomBytes(32).toString("hex"),
   env = {
     ...process.env,
@@ -24,6 +28,12 @@ const password = randomBytes(32).toString("hex"),
     CV_BOOTSTRAP_EMAIL: "owner@example.test",
     CV_BOOTSTRAP_PASSWORD: password,
     CV_BLITZ_ENROLLMENT_KEY: randomBytes(32).toString("base64url"),
+    CV_BLITZ_BLE_INVENTORY: execFileSync(process.execPath, ["scripts/blitz-inventory.mjs"], {
+      input: JSON.stringify([{serialNumber: bleSerial, model: "CI", maxCurrentA: 16,
+        installationLimitA: 10, deviceKey: "synthetic-device-secret",
+        phoneHash: createHash("sha256").update(phone).digest("hex")}]),
+      encoding: "utf8",
+    }),
     CV_BLITZ_ENABLED: "1",
     CV_PUBLIC_URL: origin,
     CV_OCPP_WSS_BASE_URL: "wss://ocpp.example.test/ocpp",
@@ -505,6 +515,30 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
   await api("chargers/" + extra.deviceId + "/live", "GET", undefined, recover.accessToken, 404);
   await post("auth/logout", {});
   await api(dev, "GET", undefined, token, 401);
+  ws.terminate();
+  const wrongPhone = randomBytes(32).toString("base64url");
+  await post("provisioning/start", {serialNumber: bleSerial, provisioningSecret: wrongPhone,
+    deviceProof: createHmac("sha256", bleVerifier).update("blitz-start-v1/" + bleSerial + "/" + wrongPhone).digest("base64url")}, "", 403);
+  const ble = {serialNumber: bleSerial, provisioningSecret: phone,
+    deviceProof: createHmac("sha256", bleVerifier)
+      .update("blitz-start-v1/" + bleSerial + "/" + phone).digest("base64url")};
+  const begin = "provisioning/start";
+  await post(begin, {serialNumber: bleSerial, provisioningSecret: phone}, "", 403);
+  await post(begin, {...ble, provisioningSecret: randomBytes(32).toString("base64url")}, "", 403);
+  await post(begin, {...ble, serialNumber: "yt0000000000002"}, "", 403);
+  await post(begin, {...ble, deviceProof: randomBytes(32).toString("base64url")}, "", 403);
+  const plan = await post(begin, {...ble, installationLimitA: 32}, "");
+  assert.deepEqual((await post(begin, ble, "")).ocpp, plan.ocpp);
+  const finish = "provisioning/" + plan.provisioningId + "/complete";
+  await post(finish, {}, phone, 409);
+  ocpp = plan.ocpp;
+  await connect();
+  assert.equal((await call("BootNotification", {...bootData, chargePointSerialNumber: bleSerial})).status, "Accepted");
+  const session = await post(finish, {}, phone);
+  const devices = (await api("chargers", "GET", undefined, session.accessToken)).items;
+  assert.equal(devices.length, 1);
+  assert.equal(devices[0].installationLimitA, 10);
+  await post(begin, ble, "", 403);
   execFileSync("python3", ["scripts/blitz-contract-ci.py"], {
     input: JSON.stringify(observations),
     stdio: ["pipe", "inherit", "inherit"],

@@ -143,7 +143,7 @@ paths:
     post:
       summary: Start or resume onboarding
       operationId: postProvisioningStart
-      description: Valid inventory activation proof. Generate provisioningSecret on
+      description: Supply deviceProof for BLE inventory or the legacy activationCode, never both. Generate provisioningSecret on
         the phone and retain it across retries. Same credentials for 15 minutes. Supply
         an existing access token to add a second charger.
       security:
@@ -222,6 +222,10 @@ paths:
               properties:
                 serialNumber:
                   type: string
+                deviceProof:
+                  type: string
+                  pattern: ^[A-Za-z0-9_-]{43}$
+                  description: HMAC-SHA256 of the provisioning request with the provisioned per-device verifier.
                 activationCode:
                   type: string
                   pattern: ^[A-Za-z0-9_-]{43}$
@@ -232,8 +236,10 @@ paths:
                   description: 256-bit random value, base64url without padding.
               required:
               - serialNumber
-              - activationCode
               - provisioningSecret
+              oneOf:
+              - required: [activationCode]
+              - required: [deviceProof]
             example:
               serialNumber: example
               activationCode: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA

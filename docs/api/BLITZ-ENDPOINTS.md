@@ -5,7 +5,7 @@ Base path `/api/blitz/v1/`. The feature branch implements the following contract
 | Method | Relative path | App operation | Permission |
 |---|---|---|---|
 | POST | `enroll` | Automatic inventory and commissioning | Individual signed activation proof or inventory code, optional existing mobile bearer |
-| POST | `provisioning/start` | Start or resume onboarding | Valid inventory activation proof |
+| POST | `provisioning/start` | Start or resume onboarding | Device proof for approved BLE inventory or legacy activation proof |
 | GET | `provisioning/{id}/status` | Status onboarding | One-time provisioning session proof |
 | POST | `provisioning/{id}/complete` | Complete onboarding | One-time provisioning session proof |
 | POST | `provisioning/{id}/cancel` | Cancel onboarding | One-time provisioning session proof |

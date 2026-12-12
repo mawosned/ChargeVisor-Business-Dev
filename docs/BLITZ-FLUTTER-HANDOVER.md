@@ -8,3 +8,7 @@ Start with synthetic data and a disposable backend. Verify Flutter contract test
 
 Keep history erasure separate from removing a shared charger. Only present it to the owner, require explicit confirmation and the current recovery code, then call the documented DELETE history endpoint. Never log the recovery header.
 Use POST enroll for automatic commissioning with the individual signed activation card. Save the first token pair securely, then verify boot and complete provisioning with the original phone proof. See the integration guide.
+
+## BLE inventory flow
+
+For the account-free pilot use the deviceProof variant of provisioning/start described in the integration guide. Retain the same per-serial phone secret and provisioning ID in secure storage until the recovery code is saved. Check status and completion before a new write. The initial token pair arrives on completion. Keep the previous token pair when adding a charger to an existing installation. No administrator credentials or electrical ratings belong in this flow on the phone.
