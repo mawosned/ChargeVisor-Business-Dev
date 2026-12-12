@@ -1,3 +1,4 @@
+import {cardGrant,capture} from './blitz/rfid.mjs';
 import {createHmac,randomUUID,randomBytes,createCipheriv,createDecipheriv} from 'node:crypto';
 import {updateUserPointAccess} from './auth.mjs';
 import {FREECHARGE_TAG,freechargeGrant} from './freecharge.mjs';
@@ -168,6 +169,10 @@ export function createPhysicalOcpp(pool,env){
     ctx.remoteStart?.tag===tag&&ctx.remoteStart.expires>Date.now()?ctx.remoteStart:null;
   async function authorize(ctx,tag){
     if(typeof tag==='string'&&/^CVR-[a-f0-9]{16}$/.test(tag))return !!remoteGrant(ctx,tag);
+    if(ctx.blitz){
+      if(await capture(pool,env,ctx,tag))return false;
+      return !!await cardGrant(pool,env,ctx,tag);
+    }
     if(tag===FREECHARGE_TAG)return !!await freechargeGrant(pool,ctx);
     if(!configured||!isCardTag(tag))return false;
     const digest=tagHash(tag);
@@ -188,15 +193,20 @@ export function createPhysicalOcpp(pool,env){
     const remote=remoteGrant(ctx,idTag),remoteTag=typeof idTag==='string'&&/^CVR-[a-f0-9]{16}$/.test(idTag);
     if(remoteTag&&(remote?.connector!==connectorId||
       (remote?.startedAt&&(remote.startedAt!==at||remote.meterStart!==meterStart))))return {transactionId:0};
-    const freecharge=idTag===FREECHARGE_TAG;
-    if(!remote&&!freecharge&&(!configured||!isCardTag(idTag)))return {transactionId:0};
-    const digest=remote||freecharge?null:tagHash(idTag);
+    const freecharge=!ctx.blitz && idTag===FREECHARGE_TAG;
+    if(!remote&&!freecharge&&(!configured||(!ctx.blitz&&!isCardTag(idTag))))return {transactionId:0};
+    const digest=remote||freecharge||ctx.blitz?null:tagHash(idTag);
     const authorization=remote?'remote':freecharge?'freecharge':'rfid';
     const result=await transaction(pool,async client=>{
       // Serialize starts for this connector even across replacement sockets.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',
         ['cv-ocpp-start:'+ctx.identity+':'+connectorId]);
-      const grant=remote?(await client.query(`
+      if(ctx.blitz && !remote && await capture(client,env,ctx,idTag))return {transactionId:0};
+      const grant=ctx.blitz && !remote?await cardGrant(client,env,ctx,idTag):remote?.blitzInstallation && ctx.blitz?(await client.query(`
+        SELECT d.point_id,NULL::uuid AS user_id,NULL::uuid AS card_id FROM blitz_devices d
+        JOIN blitz_access a ON a.device_id=d.id JOIN blitz_installations i ON i.id=a.installation_id
+        WHERE d.id=$1 AND d.identity=$2 AND NOT d.blocked AND a.installation_id=$3 AND a.role IN ('owner','member') AND NOT i.revoked
+        FOR SHARE OF d,a,i`,[ctx.blitz.id,ctx.identity,remote.blitzInstallation])).rows[0]:remote?(await client.query(`
         SELECT p.id AS point_id,$3::uuid AS user_id,NULL::uuid AS card_id
         FROM cv_chargepoints p JOIN cv_tenants t ON t.id=p.tenant_id
         JOIN cv_users u ON u.id=$4 AND u.enabled AND u.portal_enabled
@@ -207,10 +217,10 @@ export function createPhysicalOcpp(pool,env){
         (await client.query(tagAssignment+' LIMIT 1 FOR SHARE OF r,u,a,p,s,t',
           [digest,...scope(ctx),connectorId])).rows[0];
       if(!grant){
-        if(!freecharge&&!remote)await rememberRead(client,ctx,digest,connectorId,seal(idTag,ctx.tenantId,digest));
+        if(!ctx.blitz&&!freecharge&&!remote)await rememberRead(client,ctx,digest,connectorId,seal(idTag,ctx.tenantId,digest));
         return {transactionId:0};
       }
-      if(!freecharge&&!remote)await rememberKnown(client,ctx.tenantId,digest,idTag);
+      if(!ctx.blitz&&!freecharge&&!remote)await rememberKnown(client,ctx.tenantId,digest,idTag);
       const {rows:[previous]}=await client.query(`
         SELECT id FROM cv_ocpp_transactions
         WHERE identity=$1 AND tenant_id=$2 AND connector_id=$3 AND NOT simulated
@@ -227,6 +237,14 @@ export function createPhysicalOcpp(pool,env){
           simulated,chargepoint_id,user_id,card_id,authorization_kind,price_per_kwh,signed_meter)
         VALUES($1,$2,$3,$4,$5,false,$6,$7,$8,$9,(SELECT price_per_kwh FROM cv_tenants WHERE id=$2),false) RETURNING id`,
       [ctx.identity,ctx.tenantId,connectorId,meterStart,at,grant.point_id,grant.user_id,grant.card_id,authorization]);
+      if(ctx.blitz){
+        await client.query(`INSERT INTO blitz_session_details(transaction_id,card_label,person,currency,command_id,charger_name)
+          VALUES($1,$2,$3,(SELECT currency FROM blitz_tariffs WHERE device_id=$4 AND valid_from<=$5 ORDER BY valid_from DESC,id DESC LIMIT 1),$6,(SELECT name FROM blitz_devices WHERE id=$4))`,
+          [created.id,grant.label,grant.person,ctx.blitz.id,at,remote?.blitzCommandId]);
+        await client.query(`UPDATE cv_ocpp_transactions SET price_per_kwh=(SELECT price FROM blitz_tariffs WHERE device_id=$2 AND valid_from<=$3 ORDER BY valid_from DESC,id DESC LIMIT 1)
+          WHERE id=$1`,[created.id,ctx.blitz.id,at]);
+        if(remote?.blitzCommandId)await client.query("UPDATE blitz_commands SET status='confirmed',transaction_id=$2 WHERE id=$1",[remote.blitzCommandId,created.id]);
+      }
       return {transactionId:Number(created.id)};
     });
     if(remote&&result.transactionId){remote.startedAt=at;remote.meterStart=meterStart;}

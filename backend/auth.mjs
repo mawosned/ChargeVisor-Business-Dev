@@ -393,7 +393,7 @@ export async function createAuthApi(env=process.env){
             SELECT max(i.expires_at) AS expires_at FROM cv_invitations i
             WHERE i.tenant_id=t.id AND i.role='admin' AND i.email=lower(btrim(t.contact_email)) AND i.accepted_at IS NULL
           ) invitation ON true
-          WHERE t.deleted_at IS NULL ORDER BY t.created_at DESC`);
+          WHERE t.deleted_at IS NULL AND COALESCE(to_jsonb(t)->>'product','business')='business' ORDER BY t.created_at DESC`);
         reply(res,200,{tenants:r.rows});return true;
       }
       if(path==='/api/tenants'&&req.method==='POST'){

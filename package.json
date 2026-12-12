@@ -14,7 +14,9 @@
   },
   "dependencies": {
     "nodemailer": "^10.6.1",
+    "pdfkit": "^0.17.2",
     "pg": "^8.16.3",
+    "write-excel-file": "^4.1.7",
     "ws": "^8.18.3"
   }
 }
