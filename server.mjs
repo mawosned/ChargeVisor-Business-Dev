@@ -1,3 +1,4 @@
+import {initializeBlitz,createBlitzApi,startScheduler} from './backend/blitz/api.mjs';
 import {createAuthApi} from './backend/auth.mjs';
 import {createMicrosoftApi} from './backend/microsoft.mjs';
 import {setup} from './backend/setup.mjs';
@@ -47,6 +48,10 @@ await ensureStructureSchema(auth.pool);
 await ensureOcppSchema(auth.pool);
 await ensureLoadManagementSchema(auth.pool);
 const ocppBridge=createOcppBridge(auth.pool);
+const blitzEnabled=process.env.CV_BLITZ_ENABLED==='1';
+if(blitzEnabled)await initializeBlitz(auth.pool);
+const blitz=blitzEnabled?createBlitzApi({pool:auth.pool,bridge:ocppBridge,getActor:auth.getActor,env:process.env}):null;
+if(blitz)startScheduler(auth.pool,ocppBridge);
 const virtualFleet=auth.pool&&process.env.CV_VIRTUAL_AUTO==='1'?
   createVirtualFleet({pool:auth.pool,bridge:ocppBridge,port}):null;
 const loadManagement=createLoadManagement({pool:auth.pool,getActor:auth.getActor,bridge:ocppBridge});
@@ -68,6 +73,7 @@ const httpServer=createServer(async (req, res) => {
   if(pathname==='/api/ops/health'){await opsMonitor(req,res);return;}
   if(pathname.startsWith('/api/')&&!await auth.authorizeRolePreview(req,res,pathname))return;
   if(pathname==='/api/load-management'||pathname.startsWith('/api/load-management/')){await loadManagement.handle(req,res,pathname);return;}
+  if(blitz&&pathname.startsWith('/api/blitz/v1/')){await blitz(req,res,url);return;}
   if(pathname.startsWith('/api/ocpp/')){await ocppApi(req,res,pathname);return;}
   if(pathname.startsWith('/api/microsoft/')){await microsoft.handle(req,res,pathname);return;}
   if(pathname.startsWith('/api/structure/')){await structure.handle(req,res,pathname);return;}

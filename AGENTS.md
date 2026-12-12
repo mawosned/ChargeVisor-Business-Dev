@@ -39,3 +39,6 @@ Diese Datei gilt für Coding-Agenten und alle zukünftigen Codeänderungen.
 - Im Commit benennen, welches Verhalten geändert und was ausdrücklich beibehalten wurde.
 - Änderungen an bestehenden Darstellungen im PR mit Vorher-/Nachher-Screenshots dokumentieren.
 - Bei einer Regression zuerst auf letzten funktionierenden Stand zurückgehen, nicht neue Funktionen entfernen.
+
+## BLiTZ Consumer
+For changes to the versioned mobile API, update the OpenAPI contract and mobile handover in docs. Exercise the isolated consumer integration suite and existing Business regression suite. Record hardware capabilities only after qualification for the device and firmware. Keep the Flosa BLE specification in the private app project.
