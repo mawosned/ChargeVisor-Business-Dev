@@ -78,7 +78,42 @@ export async function register(db, body, actor, activationCode = secret()) {
   await audit(db, id, actor, "register");
   return { id, serialNumber: serial, activationCode };
 }
+// Inventory is issued out of band. Never trust model or current limits from a phone.
+async function bleInventory(db, b, env) {
+  const {serialNumber: serial, deviceProof, provisioningSecret: proof} = b;
+  if (typeof serial !== "string" || !/^(?:ks|yt)[0-9]{13}$/i.test(serial) ||
+      !validSecret(deviceProof) || !validSecret(proof) || "activationCode" in b)
+    fail(403, "POSSESSION_REQUIRED");
+  let inventory;
+  try {
+    inventory = JSON.parse(env.CV_BLITZ_BLE_INVENTORY || "{}");
+  } catch {
+    fail(503, "INVENTORY_UNAVAILABLE");
+  }
+  const item = inventory?.[serial];
+  if (!validSecret(item?.verifier) ||
+      (item.uniqueDeviceKey !== true && !item.phoneHash) ||
+      (item.phoneHash !== undefined && item.phoneHash !== digest(proof)))
+    fail(403, "POSSESSION_REQUIRED");
+  const key = Buffer.from(item.verifier, "base64url");
+  const mac = (label) => createHmac("sha256", key).update(label).digest("base64url");
+  const expected = mac("blitz-start-v1/" + serial + "/" + proof);
+  if (!timingSafeEqual(Buffer.from(expected), Buffer.from(deviceProof)))
+    fail(403, "POSSESSION_REQUIRED");
+
+  await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", ["blitz:" + serial.toLowerCase()]);
+  const activationCode = mac("blitz-inventory-v1/" + serial);
+  const known = await one(db, "SELECT id FROM blitz_devices WHERE serial=$1", [serial]);
+  if (!known) {
+    if (await one(db, "SELECT 1 FROM cv_stations WHERE lower(serial)=lower($1) UNION ALL SELECT 1 FROM cv_chargepoints WHERE lower(serial)=lower($1)", [serial]))
+      fail(409, "ALREADY_REGISTERED");
+    await register(db, {...item, serialNumber: serial}, null, activationCode);
+  }
+  return {serialNumber: serial, provisioningSecret: proof, activationCode};
+}
+
 export async function start(db, req, b, env) {
+  if ("deviceProof" in b) b = await bleInventory(db, b, env);
   if (
     !validSecret(b.activationCode) ||
     !validSecret(b.provisioningSecret) ||
