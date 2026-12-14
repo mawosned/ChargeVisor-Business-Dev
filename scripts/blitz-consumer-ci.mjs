@@ -563,8 +563,22 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
   await post("auth/refresh", { refreshToken: next.refreshToken }, "", 401);
   await post(reconnectPath, { ...reconnect, requestSecret: randomBytes(32).toString("base64url") }, "", 403);
   await api(approvePath, "POST", {}, "", 409, { cookie, origin });
-  await post("auth/refresh", { refreshToken: reopened.refreshToken }, "");
+  const renewed = await post("auth/refresh", { refreshToken: reopened.refreshToken }, "");
   await post(reconnectPath, reconnect, "", 403);
+  const supportChallenge = (serial) => {
+    const requestSecret = randomBytes(32).toString("base64url");
+    const requestReference = createHash("sha256")
+      .update("blitz-app-reconnect-v1/" + serial.toLowerCase() + "/" + requestSecret).digest("hex");
+    return { requestSecret, requestReference };
+  };
+  const attached = supportChallenge(serialNumber);
+  await admin("/" + owner.chargerId + "/app-reconnect", "POST", { requestReference: attached.requestReference });
+  const attachBody = { serialNumber, requestSecret: attached.requestSecret };
+  const attachedResult = await post(reconnectPath, attachBody, renewed.accessToken);
+  assert.deepEqual(attachedResult, { chargerId: owner.chargerId, installationId: renewed.installationId });
+  assert.deepEqual(await post(reconnectPath, attachBody, renewed.accessToken), attachedResult);
+  await post(reconnectPath, attachBody, "", 403);
+  assert.equal((await api("chargers", "GET", undefined, renewed.accessToken)).items.length, 2);
   ws.terminate();
   const wrongPhone = randomBytes(32).toString("base64url");
   await post("provisioning/start", {serialNumber: bleSerial, provisioningSecret: wrongPhone,
@@ -589,6 +603,20 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
   assert.equal(devices.length, 1);
   assert.equal(devices[0].installationLimitA, 10);
   await post(begin, ble, "", 403);
+  await post("auth/logout", {}, session.accessToken);
+  const missingToken = supportChallenge(bleSerial);
+  const refBody = { serialNumber: bleSerial.toUpperCase(), requestSecret: missingToken.requestSecret };
+  await post(reconnectPath, refBody, "", 403);
+  const phoneApprovalPath = "/"+session.chargerId+"/app-reconnect";
+  await api("admin/devices" + phoneApprovalPath, "POST", { requestReference: "bad" }, "", 400, { cookie, origin });
+  await pool.query("UPDATE blitz_installations SET refresh_until=now() WHERE id=$1", [session.installationId]);
+  await admin(phoneApprovalPath, "POST", { requestReference: missingToken.requestReference });
+  await post(reconnectPath, { ...refBody, requestSecret: randomBytes(32).toString("base64url") }, "", 403);
+  const referenceGrant = await post(reconnectPath, refBody, "");
+  assert.equal(referenceGrant.chargerId, session.chargerId);
+  assert.equal(referenceGrant.ocpp, undefined);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  assert.equal((await api("chargers/" + session.chargerId + "/live", "GET", undefined, referenceGrant.accessToken)).online, true);
   execFileSync("python3", ["scripts/blitz-contract-ci.py"], {
     input: JSON.stringify(observations),
     stdio: ["pipe", "inherit", "inherit"],

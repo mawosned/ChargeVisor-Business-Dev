@@ -30,7 +30,7 @@ const deviceInfo = `SELECT d.*,a.role,l.firmware,l.vendor,l.last_seen,c.status F
   LEFT JOIN cv_ocpp_live l ON l.identity=d.identity LEFT JOIN cv_ocpp_connector_live c ON c.identity=d.identity AND c.connector_id=1
   WHERE a.installation_id=$1 AND NOT d.blocked`;
 export async function initializeBlitz(pool) {
-  for (const migration of ["001-consumer.sql", "002-app-reconnect.sql"]) {
+  for (const migration of ["001-consumer.sql", "002-app-reconnect.sql", "003-app-reconnect-reference.sql"]) {
     await pool.query(await readFile(new URL("./migrations/" + migration, import.meta.url), "utf8"));
   }
   // Commands are never replayed after an interrupted process.
@@ -130,7 +130,7 @@ export function createBlitzApi({ pool, bridge, getActor, env }) {
     }
     if (d.retired) fail(409, "DEVICE_RETIRED");
     if (parts[3] === "app-reconnect" && parts.length === 4 && req.method === "POST")
-      return approveAppReconnect(db, d, actor.id);
+      return approveAppReconnect(db, d, actor.id, b.requestReference);
     if (parts.length === 3 && req.method === "PATCH") {
       if (b.capabilities !== undefined) {
         if (
@@ -257,7 +257,7 @@ export function createBlitzApi({ pool, bridge, getActor, env }) {
         )
           return provisionAction(db, id, sub, bearer(req), bridge);
         if (path === "auth/refresh" && method === "POST") return refresh(db, b);
-        if (path === "auth/app-reconnect" && method === "POST") return reconnectApp(db, b);
+        if (path === "auth/app-reconnect" && method === "POST") return reconnectApp(db, req, b);
         if (path === "devices/recover" && method === "POST")
           return recover(db, req, b, env);
         if (
