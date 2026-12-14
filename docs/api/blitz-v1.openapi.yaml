@@ -513,31 +513,42 @@ paths:
     post:
       summary: Reconnect the previous owner's app to one approved charger
       operationId: postAuthAppReconnect
-      security: []
+      description: An approval binds the revoked installation token or the reference generated from this phone's request secret. An existing mobile bearer may receive the grant for a reference approval.
+      security:
+        - {}
+        - MobileToken: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [serialNumber, refreshToken, requestSecret]
+              required: [serialNumber, requestSecret]
               properties:
                 serialNumber: {type: string, pattern: '^[A-Za-z0-9._-]{1,100}$'}
                 refreshToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
                 requestSecret: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
       responses:
         '200':
-          description: A new app session and the existing charger ID
+          description: The existing charger ID and either a new app session or the current installation ID
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/Tokens'
+                oneOf:
+                  - allOf:
+                      - $ref: '#/components/schemas/Tokens'
+                      - type: object
+                        required: [chargerId]
+                        properties:
+                          chargerId: {type: string, format: uuid}
                   - type: object
-                    required: [chargerId]
+                    additionalProperties: false
+                    required: [chargerId, installationId]
                     properties:
                       chargerId: {type: string, format: uuid}
+                      installationId: {type: string, format: uuid}
         '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '413': {$ref: '#/components/responses/Error413'}
         '415': {$ref: '#/components/responses/Error415'}
@@ -3833,6 +3844,13 @@ paths:
           required: true
           schema: {type: string, format: uri}
           description: Exact configured portal origin.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                requestReference: {type: string, pattern: '^[0-9a-f]{64}$'}
       responses:
         '200':
           description: Temporary approval for the existing charger
@@ -3852,7 +3870,7 @@ paths:
         '415': {$ref: '#/components/responses/Error415'}
         '500': {$ref: '#/components/responses/Error500'}
         '503': {$ref: '#/components/responses/Error503'}
-      x-error-codes: [SUPERADMIN_REQUIRED, ORIGIN_REQUIRED, APP_RECONNECT_UNAVAILABLE, DEVICE_RETIRED, INTERNAL_ERROR]
+      x-error-codes: [SUPERADMIN_REQUIRED, ORIGIN_REQUIRED, APP_RECONNECT_UNAVAILABLE, INVALID_APP_REFERENCE, DEVICE_RETIRED, INTERNAL_ERROR]
   /api/blitz/v1/admin/devices/{id}/retire:
     post:
       summary: retire
