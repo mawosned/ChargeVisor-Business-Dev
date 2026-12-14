@@ -10,6 +10,7 @@ Base path `/api/blitz/v1/`. The feature branch implements the following contract
 | POST | `provisioning/{id}/complete` | Complete onboarding | One-time provisioning session proof |
 | POST | `provisioning/{id}/cancel` | Cancel onboarding | One-time provisioning session proof |
 | POST | `auth/refresh` | Rotate both mobile tokens | Valid refresh token |
+| POST | `auth/app-reconnect` | Open one approved charger with a new app session | Active support approval and the retained refresh token of the revoked owner installation |
 | POST | `auth/logout` | Revoke this installation session | Owner, Member or Viewer or Installer |
 | POST | `devices/recover` | Recover ownership and rotate credentials | Device recovery code |
 | GET | `chargers` | List accessible chargers | Owner, Member or Viewer or Installer |
@@ -62,4 +63,5 @@ Base path `/api/blitz/v1/`. The feature branch implements the following contract
 | PATCH | `admin/devices/{id}` | Block, reactivate or record verified capabilities | WALECTRA Superadmin with a portal session |
 | POST | `admin/devices/{id}/activation-code` | activation-code | WALECTRA Superadmin with a portal session |
 | POST | `admin/devices/{id}/installer` | installer | WALECTRA Superadmin with a portal session |
+| POST | `admin/devices/{id}/app-reconnect` | Approve app access for 60 minutes | WALECTRA Superadmin with a portal session and exact portal origin |
 | POST | `admin/devices/{id}/retire` | retire | WALECTRA Superadmin with a portal session |
