@@ -509,6 +509,42 @@ paths:
       - REFRESH_INVALID
       - RATE_LIMITED
       - INTERNAL_ERROR
+  /api/blitz/v1/auth/app-reconnect:
+    post:
+      summary: Reconnect the previous owner's app to one approved charger
+      operationId: postAuthAppReconnect
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serialNumber, refreshToken, requestSecret]
+              properties:
+                serialNumber: {type: string, pattern: '^[A-Za-z0-9._-]{1,100}$'}
+                refreshToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                requestSecret: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+      responses:
+        '200':
+          description: A new app session and the existing charger ID
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Tokens'
+                  - type: object
+                    required: [chargerId]
+                    properties:
+                      chargerId: {type: string, format: uuid}
+        '400': {$ref: '#/components/responses/Error400'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+      x-error-codes: [APP_RECONNECT_UNAVAILABLE, RATE_LIMITED, INTERNAL_ERROR]
   /api/blitz/v1/auth/logout:
     post:
       summary: Revoke this installation session
@@ -3781,6 +3817,42 @@ paths:
       x-error-codes:
       - RATE_LIMITED
       - INTERNAL_ERROR
+  /api/blitz/v1/admin/devices/{id}/app-reconnect:
+    post:
+      summary: Approve app reconnect for the revoked owner installation
+      operationId: postAdminDevicesIdAppReconnect
+      security:
+        - AdminCookie: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: string, format: uuid}
+        - in: header
+          name: Origin
+          required: true
+          schema: {type: string, format: uri}
+          description: Exact configured portal origin.
+      responses:
+        '200':
+          description: Temporary approval for the existing charger
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [chargerId, expiresAt]
+                properties:
+                  chargerId: {type: string, format: uuid}
+                  expiresAt: {type: string, format: date-time}
+        '400': {$ref: '#/components/responses/Error400'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+      x-error-codes: [SUPERADMIN_REQUIRED, ORIGIN_REQUIRED, APP_RECONNECT_UNAVAILABLE, DEVICE_RETIRED, INTERNAL_ERROR]
   /api/blitz/v1/admin/devices/{id}/retire:
     post:
       summary: retire

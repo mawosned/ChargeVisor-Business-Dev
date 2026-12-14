@@ -515,6 +515,56 @@ with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
   await api("chargers/" + extra.deviceId + "/live", "GET", undefined, recover.accessToken, 404);
   await post("auth/logout", {});
   await api(dev, "GET", undefined, token, 401);
+  const reconnect = {
+    serialNumber: second.serialNumber,
+    refreshToken: next.refreshToken,
+    requestSecret: randomBytes(32).toString("base64url"),
+  };
+  const reconnectPath = "auth/app-reconnect";
+  const approvePath = "admin/devices/" + extra.deviceId + "/app-reconnect";
+  await post(reconnectPath, reconnect, "", 403);
+  await api(approvePath, "POST", {}, "", 403, { origin });
+  await api(approvePath, "POST", {}, "", 403, { cookie, origin: "https://example.test" });
+  const approve = () => admin("/" + extra.deviceId + "/app-reconnect", "POST", {});
+  assert.equal((await approve()).chargerId, extra.deviceId);
+  await post(reconnectPath, { ...reconnect, refreshToken: recover.refreshToken }, "", 403);
+  await post(reconnectPath, { ...reconnect, serialNumber }, "", 403);
+  await pool.query("UPDATE blitz_app_reconnect SET expires_at=now() WHERE device_id=$1", [extra.deviceId]);
+  await post(reconnectPath, reconnect, "", 403);
+  await approve();
+  const ocppHash = async () => (await pool.query(
+    "SELECT password_hash FROM cv_ocpp_credentials WHERE identity=$1", [extra.ocpp.username],
+  )).rows[0].password_hash;
+  const priorHash = await ocppHash();
+  const scheduleId = randomUUID();
+  await pool.query(
+    "INSERT INTO blitz_schedules(id,device_id,installation_id,settings) VALUES($1,$2,$3,'{}')",
+    [scheduleId, extra.deviceId, next.installationId],
+  );
+  const [reopened, retried] = await Promise.all([
+    post(reconnectPath, reconnect, ""),
+    post(reconnectPath, reconnect, ""),
+  ]);
+  assert.equal(reopened.chargerId, extra.deviceId);
+  assert.notEqual(reopened.installationId, next.installationId);
+  assert.equal(retried.installationId, reopened.installationId);
+  assert.equal(retried.accessToken, reopened.accessToken);
+  assert.equal(retried.refreshToken, reopened.refreshToken);
+  assert.equal(reopened.ocpp, undefined);
+  assert.equal(await ocppHash(), priorHash);
+  const reboundSchedule = (await pool.query(
+    "SELECT installation_id FROM blitz_schedules WHERE id=$1", [scheduleId],
+  )).rows[0];
+  assert.equal(reboundSchedule.installation_id, reopened.installationId);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  assert.equal((await api("chargers/" + extra.deviceId + "/live", "GET", undefined, reopened.accessToken)).online, true);
+  assert.deepEqual((await api("chargers", "GET", undefined, reopened.accessToken)).items.map((item) => item.id), [extra.deviceId]);
+  await api(dev, "GET", undefined, reopened.accessToken, 404);
+  await post("auth/refresh", { refreshToken: next.refreshToken }, "", 401);
+  await post(reconnectPath, { ...reconnect, requestSecret: randomBytes(32).toString("base64url") }, "", 403);
+  await api(approvePath, "POST", {}, "", 409, { cookie, origin });
+  await post("auth/refresh", { refreshToken: reopened.refreshToken }, "");
+  await post(reconnectPath, reconnect, "", 403);
   ws.terminate();
   const wrongPhone = randomBytes(32).toString("base64url");
   await post("provisioning/start", {serialNumber: bleSerial, provisioningSecret: wrongPhone,

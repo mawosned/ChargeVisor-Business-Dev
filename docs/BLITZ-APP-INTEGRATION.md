@@ -61,6 +61,16 @@ Use the access token as an HTTPS bearer. Its lifetime is ten minutes. Send the r
 
 Owners create single-use share codes for members or viewers. Codes expire in ten minutes. A second phone posts the code to `shares/{id}/accept`; an existing installation can present its bearer. Owners list and revoke grants under `chargers/{id}/access`. Members can operate the charger, viewers can read it, installers have a distinct technical grant issued by WALECTRA. A non-owner can leave through `DELETE chargers/{id}`.
 
+### Reopen a wallbox from the same phone
+
+When opening a known wallbox, BLiTZ checks `GET chargers` and runs the normal token refresh on HTTP 401. A WALECTRA superadmin can approve the dedicated app reconnect for an activated BLiTZ wallbox whose existing owner installation is revoked and still has an unexpired refresh token. The owner's phone must still hold that token in secure storage. This procedure works across BLiTZ firmware versions because it uses the app and server only. Other ChargeVisor products, new phones, and installations whose refresh token is missing or expired use their established access or recovery process.
+
+1. As an authenticated WALECTRA superadmin, confirm the owner request and match the serial to the existing inventory entry returned by `GET admin/devices`. Send an empty JSON object to `POST admin/devices/{chargerId}/app-reconnect` under the portal session with the configured Origin. Record the returned expiry, which is 60 minutes after approval.
+2. On the existing phone, tap the previously assigned wallbox or **Wallbox öffnen**. If the normal refresh was rejected, BLiTZ sends `serialNumber`, the retained `refreshToken`, and a separate random 32-byte base64url `requestSecret` to `POST auth/app-reconnect`. BLiTZ stores the request secret before sending and reuses it on retry.
+3. ChargeVisor checks the approval and previous session proof, issues fresh tokens, and binds the existing owner grant and its schedules for that charger to the new installation. A retry with the same proof returns the same valid session during the initial token lifetime. Once BLiTZ saves the returned session, it opens **Start** for the returned charger ID.
+
+Both approval and completion are audited. The endpoint returns the charger ID and app tokens only. Details on rollout and verification are in the [support runbook](BLITZ-APP-RECONNECT.md).
+
 For a lost phone, send the serial and recovery code to `devices/recover`. Save the replacement recovery code and new tokens, then write the returned replacement OCPP credentials to the charger over BLE. Recovery replaces the owner's grant on this charger. Review other shared grants separately. For a sale, the owner creates an ownership-transfer invitation. Accept it while the charger has no active transaction or pending command. The new owner receives a recovery code and fresh OCPP credentials. Prior grants, invitations, schedules, cards and current tariffs are cleared for this charger. Reads of charging history are bounded to the new ownership epoch and high-water transaction ID.
 
 ## Live screen and controls
